@@ -31,6 +31,7 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Post("/uploads/{id}/complete", h.complete)
 	r.With(h.guard).Delete("/uploads/{id}", h.abort)
 	r.With(h.guard).Post("/assets:batch", h.commitAssets)
+	r.With(h.guard).Post("/assets:batch-urls", h.batchURLs)
 	r.With(h.guard).Get("/assets/{id}", h.getAsset)
 }
 

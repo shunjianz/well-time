@@ -183,11 +183,32 @@ func (r *Runner) checkObject(ctx context.Context, key string, wantSize int64, wa
 	return nil
 }
 
+// setVerifyState 写复核结论并**同步下发一条 upsert 变更**（§7.3 #14）。
+//
+// 不复核事件的话，客户端只能靠轮询整页列表才知道"这张变已备份了"，
+// 而"已备份"正是清理本机文件的准入条件（§8.15.3），不能靠猜。
 func (r *Runner) setVerifyState(ctx context.Context, assetID, libraryID, state string) error {
-	_, err := r.q.SetAssetVerifyState(ctx, dbgen.SetAssetVerifyStateParams{
-		ID: assetID, VerifyState: state, LibraryID: libraryID,
+	return pgx.BeginFunc(ctx, r.pool, func(tx pgx.Tx) error {
+		q := r.q.WithTx(tx)
+		rows, err := q.SetAssetVerifyState(ctx, dbgen.SetAssetVerifyStateParams{
+			ID: assetID, VerifyState: state, LibraryID: libraryID,
+		})
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return nil
+		}
+		payload, err := json.Marshal(map[string]string{"state": "active", "verifyState": state})
+		if err != nil {
+			return err
+		}
+		_, err = q.InsertChange(ctx, dbgen.InsertChangeParams{
+			Scope: "library", ScopeID: libraryID, Entity: "asset", EntityID: assetID,
+			Op: "upsert", Payload: payload,
+		})
+		return err
 	})
-	return err
 }
 
 // PurgeAsset 彻底删除一个素材（顺序固定，见包注释）。

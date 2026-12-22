@@ -374,6 +374,149 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '412': { $ref: '#/components/responses/Error' }
+  /library/assets:
+    get:
+      summary: 云图库宫格分页（按天分组 / 按来源与设备筛选）
+      description: |
+        键集游标分页（禁止 offset）：排序键是 `COALESCE(taken_at, created_at)` 倒序 + assetId 倒序，
+        `nextCursor` 原样回传即可取下一页。`groupBy=day` 时返回日分桶，桶内 `count` 是**筛选后整天**的数量
+        （含尚未加载的页），日期按 `taken_tz_offset` 快照算"拍摄地当天"（§8.0.2）。
+        每项带 `variants` 与 `resourceRoles`，客户端据此调用 `POST /assets:batch-urls` 取缩略图。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: groupBy
+          in: query
+          required: false
+          schema: { type: string, enum: [day] }
+          description: 传 day 返回日分桶；不传只返回扁平列表。
+        - name: source
+          in: query
+          required: false
+          schema:
+            type: array
+            items: { type: string, enum: [camera, screenshot, imported, other] }
+          style: form
+          explode: true
+          description: 可多选（重复参数或逗号分隔）。
+        - name: deviceId
+          in: query
+          required: false
+          schema: { $ref: '#/components/schemas/ResourceId' }
+          description: 本机安装标识，非硬件序列号（§6.6）。
+      responses:
+        '200':
+          description: 一页宫格
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/LibraryPage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /library/usage:
+    get:
+      summary: 库用量与配额
+      description: |
+        口径与配额判定同源（§8.10）：配额跟库走，相册引用不占空间，删相册不释放字节，删素材才释放。
+        `usedBytes` 已含回收站占用；`overQuota=true` 只拒绝新上传，已备份内容照常可读。
+      responses:
+        '200':
+          description: 用量明细
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/LibraryUsage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /sync/changes:
+    get:
+      summary: 增量同步（单表变更日志）
+      description: |
+        只读 `changes` 单表，只返回已提交水位（`commit_xid < pg_snapshot_xmin`）内的行：
+        未提交的小 seq 不会被提前读到，因此按 `nextSeq` 推进不会漏事件（P0-8）。
+        墓碑不再单独维护，删除就是同一条日志里的 `op='delete'`。
+      parameters:
+        - name: since
+          in: query
+          required: false
+          schema: { type: integer, format: int64, minimum: 0 }
+          description: |
+            上一轮返回的 nextSeq。**不传表示只取水位**（返回空 changes + 当前最大 seq），
+            供首屏对齐游标；传 0 表示从头重放。
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 500 }
+      responses:
+        '200':
+          description: 一批变更
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/SyncChangesPage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /assets:batch-urls:
+    post:
+      summary: 批量取短时下载地址（≤50）
+      description: |
+        地址只授予单个对象，且素材必须属于调用者自己的云图库（否则 403 ASSET_NOT_IN_LIBRARY，整批拒绝）。
+        返回里带 `header` / `chunkSize` / `ciphertextSha256` / `contentType`，客户端用 `LK` 派生的密钥自行解密；
+        服务端签发的只是一张指向密文的门票（R16）。缩略图缺席时自动退一档给 preview（`fallbackVariant`）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [assetId]
+                    properties:
+                      assetId: { $ref: '#/components/schemas/ResourceId' }
+                      resourceRole:
+                        type: string
+                        enum: [photo, live_video, raw, adjustment, depth, other]
+                        default: photo
+                      variant:
+                        type: string
+                        enum: [original, thumb, preview, video_poster]
+                        default: thumb
+      responses:
+        '200':
+          description: 与请求项一一对应的签名槽位
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/SignedSlot' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -1055,6 +1198,155 @@ components:
             - type: 'null'
         createdAt:
           $ref: '#/components/schemas/Timestamp'
+    SyncChangesPage:
+      type: object
+      required: [changes, nextSeq, hasMore, serverTime]
+      properties:
+        changes:
+          type: array
+          items: { $ref: '#/components/schemas/ChangeEntry' }
+        nextSeq:
+          type: integer
+          format: int64
+          description: 下一轮的 since；无新变更时与传入值相同。
+        hasMore: { type: boolean }
+        serverTime: { $ref: '#/components/schemas/Timestamp' }
+    LibraryAsset:
+      type: object
+      required: [assetId, mediaType, source, takenDay, dedupeTag, hashAlg, verifyState, backedUp, ciphertextSize, variants, resourceRoles]
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        dedupeTag:
+          type: string
+          description: |
+            素材稳定标识（32 字节十六进制）。客户端用 `FK = HKDF(LK,"fk"‖dedupeTag)` 重算内容密钥，
+            换机/重装/本地清理后也能解密任意素材（P0-1、ADR-44）。属本库内鉴权字段，非公开标识。
+        hashAlg: { type: string, enum: [blake3-256-1] }
+        mediaType: { type: string, enum: [photo, video] }
+        source: { type: string, enum: [camera, screenshot, imported, other] }
+        deviceId: { $ref: '#/components/schemas/ResourceId' }
+        takenAt: { $ref: '#/components/schemas/Timestamp' }
+        takenDay:
+          type: string
+          format: date
+          description: 拍摄地当天（按 taken_tz_offset 快照计算），按天分组的桶键。
+        width: { type: integer }
+        height: { type: integer }
+        durationMs: { type: integer }
+        verifyState: { type: string, enum: [pending, verified, mismatch] }
+        backedUp:
+          type: boolean
+          description: 界面口径的"已加密备份完成"（verify_state == verified），也是清理本机文件的唯一准入条件（§8.15）。
+        verifiedAt: { $ref: '#/components/schemas/Timestamp' }
+        isFavorite: { type: boolean }
+        ciphertextSize: { type: integer, format: int64 }
+        variants:
+          type: array
+          description: 已存在的派生变体，用于批量取签名地址。
+          items: { type: string, enum: [thumb, preview, video_poster] }
+        resourceRoles:
+          type: array
+          description: 已存在的原始资源角色（Live Photo 会有 photo + live_video）。
+          items: { type: string, enum: [photo, live_video, raw, adjustment, depth, other] }
+    DayGroup:
+      type: object
+      required: [day, count, backedUp, pending]
+      properties:
+        day: { type: string, format: date }
+        count:
+          type: integer
+          format: int64
+          description: 该日**筛选后**的总张数（含尚未加载的页）。
+        backedUp: { type: integer, format: int64 }
+        pending: { type: integer, format: int64 }
+    LibraryPage:
+      type: object
+      required: [items, groups, totalCount, hasMore]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/LibraryAsset' }
+        groups:
+          type: array
+          description: groupBy=day 时的日分桶（按时间倒序）；否则为空数组。
+          items: { $ref: '#/components/schemas/DayGroup' }
+        totalCount:
+          type: integer
+          format: int64
+          description: 当前筛选条件下的总张数（不是本页条数）。
+        nextCursor:
+          type: string
+          description: 不透明游标；hasMore=false 时不返回。
+        hasMore: { type: boolean }
+    UsageSlice:
+      type: object
+      required: [key, assetCount, bytes]
+      properties:
+        key:
+          type: string
+          description: 媒体类型 / 来源 / 设备 ID，取决于所在的分组字段。
+        assetCount: { type: integer, format: int64 }
+        bytes: { type: integer, format: int64 }
+    DeviceSummary:
+      type: object
+      required: [deviceId, assetCount, bytes]
+      properties:
+        deviceId: { $ref: '#/components/schemas/ResourceId' }
+        assetCount: { type: integer, format: int64 }
+        bytes: { type: integer, format: int64 }
+        lastTakenAt: { $ref: '#/components/schemas/Timestamp' }
+    LibraryUsage:
+      type: object
+      required: [usedBytes, quotaBytes, quotaPlan, freeBytes, overQuota, assetCount, activeAssetCount, backedUpCount, trashedBytes, trashedCount, byMediaType, bySource, byDevice, devices]
+      properties:
+        usedBytes: { type: integer, format: int64, description: 含回收站占用。 }
+        quotaBytes: { type: integer, format: int64, description: 默认 5 GiB。 }
+        quotaPlan: { type: string }
+        freeBytes: { type: integer, format: int64 }
+        overQuota:
+          type: boolean
+          description: 只拒绝新上传；已备份内容照常可读，绝不静默删旧（§8.10）。
+        assetCount: { type: integer, format: int64, description: 库内素材总数（含待复核）。 }
+        activeAssetCount: { type: integer, format: int64, description: state='active' 的素材数。 }
+        backedUpCount:
+          type: integer
+          format: int64
+          description: 已加密备份完成的数量（verify_state='verified'），与总量同源，宫格顶部直接展示。
+        trashedBytes: { type: integer, format: int64 }
+        trashedCount: { type: integer, format: int64 }
+        byMediaType:
+          type: array
+          items: { $ref: '#/components/schemas/UsageSlice' }
+        bySource:
+          type: array
+          items: { $ref: '#/components/schemas/UsageSlice' }
+        byDevice:
+          type: array
+          items: { $ref: '#/components/schemas/UsageSlice' }
+        devices:
+          type: array
+          description: 筛选页"按设备"列表。
+          items: { $ref: '#/components/schemas/DeviceSummary' }
+    SignedSlot:
+      type: object
+      required: [assetId, resourceRole, variant, url, expiresAt, ciphertextSize, ciphertextSha256, header, chunkSize, alg]
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        resourceRole: { type: string }
+        variant: { type: string }
+        url: { type: string, format: uri, description: 短时预签名地址，只授予单个对象。 }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        ciphertextSize: { type: integer, format: int64 }
+        ciphertextSha256: { type: string, description: 覆盖整个容器（含 header 与 chunk_size）。 }
+        plaintextSize: { type: integer, format: int64 }
+        contentType: { type: string, description: 唯一格式来源（P1-12）。 }
+        header: { type: string, description: secretstream 24 字节随机头部（base64）。 }
+        chunkSize: { type: integer }
+        alg: { type: string, enum: [xchacha20p1305-1] }
+        isRequired: { type: boolean }
+        fallbackVariant:
+          type: string
+          description: 有值表示本条是替身槽位（缩略图缺席时退一档给 preview）。
     ChangeEntry:
       type: object
       description: 单一变更日志的一条（§7.3 #14）。entity 多实体混合，客户端按 entity 分派。
@@ -1076,6 +1368,12 @@ components:
         op:
           type: string
           enum: [upsert, delete]
+        state:
+          type: string
+          description: 从 payload.state 提取的便利字段（active / trashed / purged），客户端无需解析 payload。
+        verifyState:
+          type: string
+          enum: [pending, verified, mismatch]
         payload:
           type: object
           additionalProperties: true

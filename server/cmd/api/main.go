@@ -1,6 +1,6 @@
 // api 进程：对外 HTTP 接口。
 //
-// 已接入（Phase 0-3）：账号与密钥自举——短信/微信登录、register:complete、keys/me、设备吊销。
+// 已接入（Phase 0-5）：账号与密钥自举、上传主链、云图库读取（列表/用量/增量同步/批量下载地址）。
 // 其余接口按 ARCHITECTURE 附录 E.2 的顺序逐步接入。
 package main
 
@@ -21,6 +21,7 @@ import (
 	"github.com/well-time/well-time/server/db/gen"
 	"github.com/well-time/well-time/server/internal/auth"
 	"github.com/well-time/well-time/server/internal/keys"
+	"github.com/well-time/well-time/server/internal/library"
 	"github.com/well-time/well-time/server/internal/platform/config"
 	"github.com/well-time/well-time/server/internal/platform/httpkit"
 	"github.com/well-time/well-time/server/internal/platform/kms"
@@ -142,6 +143,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	librarySvc, err := library.NewService(library.Deps{Pool: pool, Queries: queries})
+	if err != nil {
+		return err
+	}
 	if localStore != nil {
 		logger.Warn("使用本地对象存储（仅 dev/test）", slog.String("root", cfg.ObjectRoot))
 	}
@@ -166,6 +171,7 @@ func run() error {
 		auth.NewHTTP(authSvc).Routes(r)
 		keys.NewHTTP(keysSvc, authSvc.RequireUser).Routes(r)
 		upload.NewHTTP(uploadSvc, authSvc.RequireUser).Routes(r)
+		library.NewHTTP(librarySvc, authSvc.RequireUser).Routes(r)
 		if localStore != nil {
 			upload.NewDevObjects(localStore).Routes(r)
 		}

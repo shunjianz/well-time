@@ -3,17 +3,21 @@
 把手机里的原图原视频搬到一个「连我们都打不开」的地方，随时能拿回来，手机因此腾出空间。
 
 内部代号 `well-time`（仅用于仓库名、模块名、域名与对象桶前缀，不出现在任何界面文案里）。
-架构基线见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（v2.1，唯一事实来源）。
+架构基线见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（v2.2，唯一事实来源）。
 
 ## 目录
 
 ```
-docs/ARCHITECTURE.md        架构基线（v2.1）
-apps/mobile/                Flutter 客户端（Phase 0 仅骨架：品牌常量 + 启动页）
+docs/ARCHITECTURE.md        架构基线（v2.2）
+apps/mobile/                Flutter 客户端（恢复码 / 上传队列 / 云图库读侧 / 下载解密 / 宫格与容量页）
 apps/share-page/            只读分享落地页（骨架 + CSP 安全头）
 server/                     Go 服务端（模块化单体，api / worker / admin 三进程）
   cmd/{api,worker,admin,migrate}
   internal/contract/        接口契约内核：ID 规则、错误码、AAD、容器格式
+  internal/auth|keys/       账号自举、设备与密钥信封
+  internal/upload/          上传主链 + assets:batch-urls
+  internal/library/         云图库读侧：宫格分页 / 用量 / 增量同步
+  internal/jobs/            worker：verify_asset / purge_asset
   internal/platform/        config / log / pg / httpkit
   db/migrations/            数据库迁移（内嵌进二进制）
   db/queries/               sqlc 查询（生成物在 db/gen）
@@ -57,9 +61,10 @@ make check         # up → migrate-up → test → build
 - [x] 2 契约先行：§7.2 DDL、sqlc 生成、§7.5 错误码常量、AAD 与密文容器常量、契约测试骨架
 - [x] 3 账号与密钥自举：短信/微信登录、`register:complete`、`keys/me`、设备注册与吊销；客户端恢复码（24 词 / 52 字符）
 - [x] 4 上传主链：`uploads:batch` → 直传 → `complete`（大小+SHA-256 校验）→ `assets:batch`（三方校验/秒传/配额）→ worker `verify_asset`；`purge_asset` 按 §8.10 顺序删
-- [ ] 5 云图库读取（宫格/按天/来源筛选、`assets:batch-urls`、`sync/changes`）、6 主链端到端验收
+- [x] 5 云图库读取：`GET /library/assets`（键集分页 + 按天分组 + 来源/设备筛选）、`POST /assets:batch-urls`（≤50）、`GET /sync/changes`（commit_xid 水位 + 墓碑）、`GET /library/usage`；客户端宫格/筛选/上拉分页/已备份角标/增量对账/下载解密校验
+- [ ] 6 主链端到端验收：3000 张首备、断点续传、秒传、换机恢复、Live Photo/RAW 一字节不差
 
-## 已接入的接口（Phase 0-4）
+## 已接入的接口（Phase 0-5）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -75,6 +80,10 @@ make check         # up → migrate-up → test → build
 | DELETE | `/v1/uploads/{id}` | 中止上传（幂等） |
 | POST | `/v1/assets:batch` | 素材入账到自己的云图库（≤100，幂等，拒收 storageKey） |
 | GET | `/v1/assets/{id}` | 素材详情 + 短时下载地址（原始资源与派生变体） |
+| GET | `/v1/library/assets` | 宫格分页：`groupBy=day`、`source`、`deviceId`、`cursor`、`limit`（默认 60，上限 200） |
+| POST | `/v1/assets:batch-urls` | 批量取签名地址（≤50；越权整批 403；缩略图缺席退 preview） |
+| GET | `/v1/sync/changes` | 增量同步：只读 `changes` 单表，只返回已提交水位；**不传 since 只回水位** |
+| GET | `/v1/library/usage` | 用量与配额：已用/总量、回收站占用、按来源/设备/媒体类型分布 |
 
 本地联调（`WT_ENV=dev` 且 `WT_DEV_SMS_FIXED_CODE` 已配置时使用固定验证码）：
 
@@ -98,6 +107,20 @@ curl -X POST localhost:8080/v1/assets:batch -H "Authorization: Bearer $ACCESS" -
 go run ./server/cmd/worker -once     # 复核通过后 verifyState 变 verified
 ```
 
+云图库读侧本地联调：
+
+```bash
+# 宫格（按天分组 + 上拉分页）→ 筛选 → 用量 → 增量同步 → 批量下载地址
+curl "localhost:8080/v1/library/assets?groupBy=day&limit=60" -H "Authorization: Bearer $ACCESS"
+curl "localhost:8080/v1/library/assets?source=screenshot&deviceId=<deviceId>" -H "Authorization: Bearer $ACCESS"
+curl "localhost:8080/v1/library/assets?cursor=<nextCursor>" -H "Authorization: Bearer $ACCESS"
+curl "localhost:8080/v1/library/usage" -H "Authorization: Bearer $ACCESS"
+curl "localhost:8080/v1/sync/changes"          -H "Authorization: Bearer $ACCESS"   # 只取水位
+curl "localhost:8080/v1/sync/changes?since=0"  -H "Authorization: Bearer $ACCESS"   # 从头重放
+curl -X POST localhost:8080/v1/assets:batch-urls -H "Authorization: Bearer $ACCESS" \
+  -d '{"items":[{"assetId":"H4M2KXQ7T3ZP8VA9","resourceRole":"photo","variant":"original"}]}'
+```
+
 约束与当前边界：
 - 生产环境未接入短信供应商时 api 会拒绝启动（不接受"假装发短信"）；微信凭据可选。
 - 生产环境必须配置 `S3_ENDPOINT`（本地目录实现只在 dev/test 可用，并会额外挂一条 HMAC 签名的临时直传路由）。
@@ -106,6 +129,13 @@ go run ./server/cmd/worker -once     # 复核通过后 verifyState 变 verified
 - 入账只做"结构 + 上传会话"校验，`verify_state` 先置 `pending`，由 worker 复核对象大小与哈希后才 `verified`（本地清理的唯一准入条件）。
 - 令牌为 EdDSA(Ed25519) 签名的 JWT，access 15 min、register 30 min；刷新令牌只存 SHA-256 哈希。
 - 客户端：恢复码（BIP39 中文 24 词 / 52 字符 Crockford Base32）+ HKDF/去重标签/容器拼装/上传队列在
-  `apps/mobile/lib/core/{crypto,upload}`；libsodium 相关代码由 CI 编译验证（本机无 Flutter SDK）。
+  `apps/mobile/lib/core/{crypto,upload}`；云图库读侧（分页/分组/筛选/对账）在 `core/library`，下载解密校验在
+  `core/download`，界面在 `ui/{gallery,usage}`；libsodium 与 Flutter 相关代码由 CI 编译验证。
+- 云图库列表返回 `dedupeTag`：客户端用 `FK = HKDF(LK,"fk"‖dedupeTag)` 重算内容密钥，
+  换机/重装/本地清理后无需信封即可解密（P0-1、ADR-44）；它属本库内鉴权字段，不是公开标识。
+- 删素材的三级接口（`/library/assets:trash|restore|purge`）与回收站页属下一步；当前"删除后同步消失"由
+  `purge_asset` 写下的 `op='delete'` 墓碑驱动，已在集成测试与客户端的 `syncChanges` 上验证。
+- 主动作（从手机添加照片、清理向导、相册入口）不在本轮范围；宫格缩略图先按 UI v1.6 的占位块呈现，
+  解密渲染随图像管线接入。
 
 规约：提交信息用 Conventional Commits；接口变更先改 `server/openapi.yaml` 再改实现；实现与架构冲突时改代码或提 PR 改架构，不允许「代码自成一套」。

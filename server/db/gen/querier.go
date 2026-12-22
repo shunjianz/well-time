@@ -20,6 +20,8 @@ type Querier interface {
 	CountActiveAssets(ctx context.Context, libraryID string) (int64, error)
 	CountActiveDevices(ctx context.Context, userID string) (int64, error)
 	CountAlbumItems(ctx context.Context, albumID string) (int64, error)
+	// 同一筛选条件下的总数（含未加载页），用于"共 N 张"与筛选结果计数。
+	CountLibraryAssets(ctx context.Context, arg CountLibraryAssetsParams) (int64, error)
 	// 限流用：某号码 / 某 IP 在时间窗内已发送的条数（§6.5.5）。
 	CountSMSCodesSince(ctx context.Context, arg CountSMSCodesSinceParams) (int64, error)
 	CountShareLinkItemsByState(ctx context.Context, arg CountShareLinkItemsByStateParams) (int64, error)
@@ -96,13 +98,30 @@ type Querier interface {
 	LatestChangeSeq(ctx context.Context, arg LatestChangeSeqParams) (int64, error)
 	// 取最近一条仍在有效期内、未消费的验证码；调用方负责校验尝试次数。
 	LatestSMSCode(ctx context.Context, arg LatestSMSCodeParams) (SmsCodes, error)
+	// 用量页与宫格顶部的「已备份 N / 共 M 张」：两个计数必须来自同一条 SQL，
+	// 否则用户会看到"已备份 4206 / 共 4218"与筛选后的张数对不上。
+	LibraryAssetCounts(ctx context.Context, libraryID string) (LibraryAssetCountsRow, error)
+	// 用量：回收站占用（计入 usedBytes，但可以提前清空，§8.10）。
+	LibraryTrashedUsage(ctx context.Context, libraryID string) (LibraryTrashedUsageRow, error)
+	// 用量：按设备分布。
+	LibraryUsageByDevice(ctx context.Context, libraryID string) ([]LibraryUsageByDeviceRow, error)
+	// 用量：按媒体类型分布（照片 / 视频）。
+	LibraryUsageByMediaType(ctx context.Context, libraryID string) ([]LibraryUsageByMediaTypeRow, error)
+	// 用量：按来源分布（容量页的三段图之一）。
+	LibraryUsageBySource(ctx context.Context, libraryID string) ([]LibraryUsageBySourceRow, error)
+	// 批量签发下载地址（§7.3 #13）前的一次性归属校验：只返回本库的素材 id，
+	// 少一个都说明调用者越权，整批拒绝（ASSET_NOT_IN_LIBRARY），不做"部分成功"。
+	ListActiveAssetIDsInLibrary(ctx context.Context, arg ListActiveAssetIDsInLibraryParams) ([]string, error)
 	ListActiveDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
 	ListAlbumItems(ctx context.Context, arg ListAlbumItemsParams) ([]AlbumItems, error)
 	// 只返回 epoch >= joined_epoch 的信封（P1-7）。
 	ListAlbumKeyEnvelopesForUser(ctx context.Context, arg ListAlbumKeyEnvelopesForUserParams) ([]AlbumKeyEnvelopes, error)
 	ListAlbumMembers(ctx context.Context, albumID string) ([]AlbumMembers, error)
 	ListAssetFiles(ctx context.Context, assetID string) ([]AssetFiles, error)
+	ListAssetFilesForAssets(ctx context.Context, assetIds []string) ([]AssetFiles, error)
 	ListAssetResources(ctx context.Context, assetID string) ([]AssetResources, error)
+	// 批量取槽位：一次把 N 个素材的原始资源与派生变体全捞回来，避免每张照片两次往返。
+	ListAssetResourcesForAssets(ctx context.Context, assetIds []string) ([]AssetResources, error)
 	// 只返回已提交水位（commit_xid < pg_snapshot_xmin）内的行：避免"未提交的小 seq 先被读到"。
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
 	ListCompletedSessionsByAsset(ctx context.Context, arg ListCompletedSessionsByAssetParams) ([]UploadSessions, error)
@@ -110,6 +129,18 @@ type Querier interface {
 	ListDuePurgeAssets(ctx context.Context, limit int32) ([]Assets, error)
 	ListIdentitiesByUser(ctx context.Context, userID string) ([]AccountIdentities, error)
 	ListLibraryAssets(ctx context.Context, arg ListLibraryAssetsParams) ([]Assets, error)
+	// 云图库读取（§7.3 #42、#16）：宫格分页、按天分组、按来源/设备筛选、用量与配额。
+	// 读侧只按本人的 library_id 过滤，没有 ACL 判断——库就是"我拍到的东西"（§8.14）。
+	// dedupe_tag 必须返回：客户端用 FK = HKDF(LK,"fk"‖dedupeTag) 解密，换机/清理后
+	// 只有服务端元数据能重算这把钥匙（P0-1、ADR-44）。它是本库内鉴权字段，不是公开标识。
+	//
+	// 键集分页：排序键 (COALESCE(taken_at, created_at), id)，游标是上一页最后一行的这两列。
+	// 不用 OFFSET：库会持续新增，offset 分页在翻页时必然重复或漏行（§7.3 参数说明：禁止 offset）。
+	// 按天分桶用 taken_tz_offset 快照算出"拍摄当地日期"，跨时区旅行不会把历史照片重排（§8.0.2）。
+	// 每桶计数用窗口函数在 LIMIT 之前算完，因此 count 是整天（含未加载页）的真实数量。
+	ListLibraryAssetsPage(ctx context.Context, arg ListLibraryAssetsPageParams) ([]ListLibraryAssetsPageRow, error)
+	// 筛选页的"按设备"列表：只用 source_device_id（本机安装标识），不碰任何硬件序列号（§6.6）。
+	ListLibraryDevices(ctx context.Context, libraryID string) ([]ListLibraryDevicesRow, error)
 	// 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 	ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error)
 	// 物理对象 key 由 (uid, assetId, role, variant) 决定，按会话反查即可，不依赖字符串拼接。
