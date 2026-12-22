@@ -27,3 +27,9 @@ apps/mobile/.flutter-plugins-dependencies
 # 日志与临时文件
 *.log
 tmp/
+
+# 本地交付物（APK / Release 包，走 GitHub Release 资产，不入库）
+artifacts/
+
+# Kotlin 编译会话临时文件
+.kotlin/

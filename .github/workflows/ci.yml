@@ -170,7 +170,8 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          # AGP 9.x 在 JDK 17 上会在 validateSigningDebug 报 JvmWideVariable 初始化失败，必须用 21。
+          java-version: "21"
       - uses: android-actions/setup-android@v3
       - uses: subosito/flutter-action@v2
         with:
