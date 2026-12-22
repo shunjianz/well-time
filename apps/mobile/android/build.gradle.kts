@@ -1,5 +1,7 @@
 allprojects {
     repositories {
+        // 与 settings.gradle.kts 一致：腾讯云镜像优先，官方源兜底。
+        maven { url = uri("https://mirrors.cloud.tencent.com/nexus/repository/maven-public/") }
         google()
         mavenCentral()
     }
