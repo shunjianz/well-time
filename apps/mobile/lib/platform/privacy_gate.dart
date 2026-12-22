@@ -13,10 +13,13 @@
 ///  - `hardwareSeal` (base64 明文) → `String` 句柄
 ///  - `hardwareUnseal` (句柄) → `String` base64 明文
 ///  - `hardwareRemove` (句柄) → `void`
-///  - `appLockRead` → `String?`
-///  - `appLockWrite` (String) → `void`
-///  - `appLockClear` → `void`
+///  - `appLockRead` (userId) → `String?`
+///  - `appLockWrite` ({userId, value}) → `void`
+///  - `appLockClear` (userId) → `void`
 ///  - `showMask` / `hideMask` → `void`
+///
+/// 两边原生实现见 `android/app/src/main/kotlin/.../PrivacyGate.kt` 与
+/// `ios/Runner/AppDelegate.swift`（同一份协议，参数名逐字一致）。
 library;
 
 import 'dart:convert';
@@ -82,22 +85,28 @@ class NativeHardwareKeyGuard implements HardwareKeyGuard {
 }
 
 /// 封装存储：Keychain / EncryptedSharedPreferences。
+///
+/// 以 `userId` 作为槽位：换账号读到的是另一份（或空），不会复用上一个人的锁。
 class NativeAppLockStore implements AppLockStore {
   const NativeAppLockStore({this.channel = const PrivacyChannel()});
 
   final PrivacyChannel channel;
 
   @override
-  Future<String?> read() => channel.invoke<String>('appLockRead');
+  Future<String?> read(String userId) =>
+      channel.invoke<String>('appLockRead', userId);
 
   @override
-  Future<void> write(String value) async {
-    await channel.invoke<void>('appLockWrite', value);
+  Future<void> write(String userId, String value) async {
+    await channel.invoke<void>('appLockWrite', <String, Object?>{
+      'userId': userId,
+      'value': value,
+    });
   }
 
   @override
-  Future<void> clear() async {
-    await channel.invoke<void>('appLockClear');
+  Future<void> clear(String userId) async {
+    await channel.invoke<void>('appLockClear', userId);
   }
 }
 

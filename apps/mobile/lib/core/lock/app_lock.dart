@@ -97,26 +97,30 @@ class InsecureMemoryGuard implements HardwareKeyGuard {
 }
 
 /// 封装文件的本地存储。生产用 Keychain / EncryptedSharedPreferences。
+///
+/// **按账号分槽**：同一台设备换账号后不能复用上一个人的锁，
+/// 所以读写的 key 是 `userId`（未登录时用 [AppLock.anonymousUserId]）。
 abstract class AppLockStore {
-  Future<String?> read();
+  Future<String?> read(String userId);
 
-  Future<void> write(String value);
+  Future<void> write(String userId, String value);
 
-  Future<void> clear();
+  Future<void> clear(String userId);
 }
 
 /// 内存存储（单测 / 预览）。
 class MemoryAppLockStore implements AppLockStore {
-  String? _value;
+  final Map<String, String> _values = <String, String>{};
 
   @override
-  Future<String?> read() async => _value;
+  Future<String?> read(String userId) async => _values[userId];
 
   @override
-  Future<void> write(String value) async => _value = value;
+  Future<void> write(String userId, String value) async =>
+      _values[userId] = value;
 
   @override
-  Future<void> clear() async => _value = null;
+  Future<void> clear(String userId) async => _values.remove(userId);
 }
 
 /// 一次解锁失败。
@@ -138,18 +142,23 @@ class AppLock {
     required this.sodium,
     required this.guard,
     required this.store,
-    this.userId = '',
+    String userId = '',
     this.kdf = const PinKdfParams(),
     this.autoLockAfter = const Duration(minutes: 1),
     DateTime Function()? clock,
-  }) : _clock = clock ?? DateTime.now;
+  }) : _userId = userId,
+       _clock = clock ?? DateTime.now;
 
   final SodiumSumo sodium;
   final HardwareKeyGuard guard;
   final AppLockStore store;
 
-  /// 封装绑定到账号：换账号后旧封装不能复用。
-  final String userId;
+  /// 封装绑定到账号：换账号后旧封装不能复用（AAD 里也绑了 userId）。
+  String _userId;
+
+  /// 未登录时使用的存储槽位。
+  static const String anonymousUserId = 'anonymous';
+
   final PinKdfParams kdf;
 
   /// 前台无操作多久自动锁（回前台与重启一律立即锁）。
@@ -161,6 +170,9 @@ class AppLock {
   Uint8List? _ldk;
   bool _locked = true;
   DateTime? _lastActivity;
+
+  /// 当前绑定的账号（未登录为空串）。
+  String get userId => _userId;
 
   /// 是否已经设置过 PIN。
   bool get isConfigured => _envelope != null;
@@ -185,22 +197,37 @@ class AppLock {
   /// 启动时读取封装（不自动解锁）。
   Future<void> init() async {
     hardwareBound = await guard.isAvailable();
-    final raw = await store.read();
+    final raw = await store.read(_storeKey);
     if (raw == null || raw.isEmpty) {
       _envelope = null;
       _locked = true;
       return;
     }
+    _PinEnvelope? parsed;
     try {
-      _envelope = _PinEnvelope.fromJson(
-        jsonDecode(raw) as Map<String, Object?>,
-      );
+      parsed = _PinEnvelope.fromJson(jsonDecode(raw) as Map<String, Object?>);
     } on FormatException {
       // 封装损坏：宁可当作"没设置过"，走重置流程（不删云端数据）。
-      _envelope = null;
+      parsed = null;
     }
+    // 槽位里躺着的封装必须属于当前账号：拷来的封装既不认，也不解。
+    _envelope = parsed != null && parsed.userId == _userId ? parsed : null;
     _locked = true;
   }
+
+  /// 切换账号：换一份独立的锁（AAD 与存储槽位都跟着 `userId` 走）。
+  ///
+  /// 登录 / 退出登录后调用；已解开的 `LDK` 立即丢弃，并重新读该账号的封装。
+  Future<void> bindUser(String userId) async {
+    if (_userId == userId) return;
+    _userId = userId;
+    _ldk = null;
+    _locked = true;
+    await init();
+  }
+
+  /// 存储槽位：未登录时统一放 [anonymousUserId]。
+  String get _storeKey => _userId.isEmpty ? anonymousUserId : _userId;
 
   /// 设置 PIN：生成 `LDK` 并按"Argon2id(PIN) → 硬件封装"两层包起来。
   Future<Uint8List> setupPin(String pin) async {
@@ -219,7 +246,7 @@ class AppLock {
         sealed: sealed,
         hardwareHandle: handle,
         failures: 0,
-        userId: userId,
+        userId: _userId,
       );
       await _persist();
       _ldk = ldk;
@@ -290,7 +317,7 @@ class AppLock {
         sealed: sealed,
         hardwareHandle: handle,
         failures: 0,
-        userId: userId,
+        userId: _userId,
       );
       await _persist();
     } finally {
@@ -341,7 +368,7 @@ class AppLock {
     _envelope = null;
     _ldk = null;
     _locked = true;
-    await store.clear();
+    await store.clear(_storeKey);
     if (handle != null) {
       await guard.remove(handle);
     }
@@ -379,10 +406,10 @@ class AppLock {
   Future<void> _persist() async {
     final envelope = _envelope;
     if (envelope == null) {
-      await store.clear();
+      await store.clear(_storeKey);
       return;
     }
-    await store.write(jsonEncode(envelope.toJson()));
+    await store.write(_storeKey, jsonEncode(envelope.toJson()));
   }
 
   /// `KEK_local = Argon2id(PIN, salt)`（口径与口令同一套：参数随封装存）。
@@ -403,7 +430,7 @@ class AppLock {
       message: ldk,
       nonce: nonce,
       key: kek,
-      additionalData: EnvelopeAad.appLock(userId),
+      additionalData: EnvelopeAad.appLock(_userId),
     );
     return Uint8List.fromList(<int>[...nonce, ...body]);
   }
@@ -416,7 +443,7 @@ class AppLock {
       cipherText: Uint8List.sublistView(sealed, 24),
       nonce: Uint8List.sublistView(sealed, 0, 24),
       key: kek,
-      additionalData: EnvelopeAad.appLock(userId),
+      additionalData: EnvelopeAad.appLock(_userId),
     );
   }
 

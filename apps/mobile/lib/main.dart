@@ -136,7 +136,10 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
         builder: (_) => UnlockPage(
           keysApi: _keysApi,
           session: _session,
-          onUnlocked: (_) {
+          onUnlocked: (envelope) async {
+            // 登录/解锁后才知道是谁：应用锁按账号换槽位（AAD 也绑 userId）。
+            await _appLock.bindUser(envelope.userId);
+            if (!mounted) return;
             setState(() {
               _media = LibraryMediaService(
                 downloader: _downloader,
