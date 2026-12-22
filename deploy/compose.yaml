@@ -1,0 +1,106 @@
+# 娓娓时光 · 本地依赖（Phase 0-1）
+#
+# 用法（在仓库根目录）：
+#   make env     # 生成 deploy/.env（含随机密钥，已 gitignore）
+#   make up      # 起 PostgreSQL 16 / Redis 7 / MinIO
+#   make migrate-up
+#
+# 说明：
+# - 这是"单机开发/CI"用的编排，生产按 ARCHITECTURE §11.3 用托管 PG + 托管对象存储。
+# - 镜像 tag 先按可用版本固定；上线前必须改成 digest（供应固定，见 R6 的同源要求）。
+name: well-time
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-wt}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请先执行 make env 生成 deploy/.env}
+      POSTGRES_DB: ${POSTGRES_DB:-well_time}
+      # 元数据里禁止出现明文身份（R27），库级强制 UTC。
+      TZ: UTC
+      PGTZ: UTC
+    command:
+      - postgres
+      - -c
+      - max_connections=100
+      - -c
+      - shared_buffers=256MB
+      - -c
+      - timezone=UTC
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # 只做令牌桶/幂等键/短缓存：不落盘，不持久化（丢了可从 PG 重建）。
+    command:
+      - redis-server
+      - --appendonly
+      - "no"
+      - --save
+      - ""
+      - --maxmemory
+      - 256mb
+      - --maxmemory-policy
+      - allkeys-lru
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  minio:
+    image: minio/minio:latest
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY_ID:?请先执行 make env 生成 deploy/.env}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_ACCESS_KEY:?请先执行 make env 生成 deploy/.env}
+    ports:
+      - "127.0.0.1:${S3_PORT:-9000}:9000"
+      - "127.0.0.1:${S3_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - miniodata:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # 一次性初始化：建两个私有桶，关闭匿名访问与版本控制（R6）。
+  minio-init:
+    image: minio/mc:latest
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MC_HOST_local: http://${S3_ACCESS_KEY_ID}:${S3_SECRET_ACCESS_KEY}@minio:9000
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc mb --ignore-existing local/${S3_BUCKET_ORIGINALS:-wt-originals}
+        mc mb --ignore-existing local/${S3_BUCKET_AUDIT:-wt-audit}
+        mc anonymous set none local/${S3_BUCKET_ORIGINALS:-wt-originals}
+        mc anonymous set none local/${S3_BUCKET_AUDIT:-wt-audit}
+        mc version suspend local/${S3_BUCKET_ORIGINALS:-wt-originals} || true
+        mc version suspend local/${S3_BUCKET_AUDIT:-wt-audit} || true
+        # 说明：未完成分片的清理依赖 MinIO 内置 stale_uploads_expiry（默认 24h），
+        # 这里不加"对象过期"规则——那会删掉已提交的密文对象。
+        mc ls local
+    restart: "no"
+
+volumes:
+  pgdata:
+  miniodata:

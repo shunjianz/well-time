@@ -1,0 +1,17 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    schema: "db/migrations"
+    queries: "db/queries"
+    gen:
+      go:
+        package: "dbgen"
+        out: "db/gen"
+        sql_package: "pgx/v5"
+        emit_interface: true
+        emit_empty_slices: true
+        emit_exact_table_names: true
+        overrides:
+          # PG 16 的事务 ID 类型：只用于"提交水位"比较，不参与业务，也不对外暴露。
+          - db_type: "xid8"
+            go_type: "string"

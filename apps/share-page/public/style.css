@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light;
+  --ink: #2b2620;
+  --muted: #6f665c;
+  --paper: #faf8f5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: -apple-system, "PingFang SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.7;
+}
+
+main {
+  flex: 1;
+  max-width: 34rem;
+  margin: 0 auto;
+  padding: 4rem 1.5rem 2rem;
+}
+
+h1 {
+  margin: 0 0 1rem;
+  font-size: 1.5rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+p {
+  margin: 0;
+  color: var(--muted);
+}
+
+footer {
+  padding: 2rem 1.5rem 3rem;
+  text-align: center;
+  font-size: 0.8125rem;
+  color: var(--muted);
+}

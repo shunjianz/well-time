@@ -1,0 +1,493 @@
+openapi: 3.1.0
+info:
+  title: 娓娓时光 API 契约
+  version: 0.1.0-phase0
+  description: |
+    接口契约的唯一来源（ARCHITECTURE §12.1/§12.2）。Phase 0 先落共享部分：
+    统一响应外壳、§7.5 错误码枚举、资源 ID 规则、核心实体 schema。
+    各业务路径随其实现的 Phase 0 步骤补入本文件，顺序见附录 E.2。
+
+    铁律（与 ARCHITECTURE 一致）：
+    - 响应只能是 `{"ok":true,"data":…}` 或 `{"ok":false,"error":{"code","message","retryable"}}`；
+    - 所有业务实体 ID 由客户端生成，16 字符 Crockford Base32；
+    - 分页只用游标（`cursor`/`nextCursor`），禁止 `offset`；
+    - 时间一律 ISO-8601 UTC。
+servers:
+  - url: https://api.well-time.com/v1
+    description: 生产
+  - url: http://localhost:8080/v1
+    description: 本地（docker compose）
+security:
+  - bearerAuth: []
+paths:
+  /healthz:
+    get:
+      summary: 健康检查（不带 /v1 前缀，供探针使用）
+      security: []
+      responses:
+        '200':
+          description: 服务与数据库可用
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '500':
+          $ref: '#/components/responses/Error'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access Token（EdDSA，TTL 15 min）。令牌里不含任何密钥材料。
+  parameters:
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+      description: 游标（不透明字符串）。禁止使用 offset 分页。
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 200
+        default: 50
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      schema:
+        type: string
+        maxLength: 128
+      description: 写接口幂等键；重复请求返回首次结果（200 而非 409）。
+  responses:
+    Error:
+      description: 统一错误响应
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ResourceId:
+      type: string
+      pattern: '^[0-9A-HJKMNP-TV-Z]{16}$'
+      minLength: 16
+      maxLength: 16
+      description: 客户端生成的 80 bit 随机 ID，Crockford Base32，固定 16 字符（§7.1）。
+    Timestamp:
+      type: string
+      format: date-time
+      description: ISO-8601 UTC。
+    ErrorCode:
+      type: string
+      description: |
+        §7.5 错误码全集。客户端按码映射文案；未知码按 INTERNAL 处理。
+        注意：ALBUM_PASSWORD_WRONG 只由客户端本地判定（AEAD 解封失败），服务端不会下发。
+      enum:
+        - AUTH_INVALID
+        - DEVICE_REVOKED
+        - SMS_CODE_INVALID
+        - SMS_CODE_EXPIRED
+        - SMS_RATE_LIMITED
+        - WECHAT_CODE_INVALID
+        - IDENTITY_ALREADY_BOUND
+        - LAST_IDENTITY
+        - REGISTER_TOKEN_INVALID
+        - MK_ENVELOPE_MISSING
+        - RATE_LIMITED
+        - STORAGE_KEY_FORBIDDEN
+        - SHARE_ITEM_NOT_IN_ALBUM
+        - HASH_ALG_UNSUPPORTED
+        - QUOTA_EXCEEDED
+        - VERSION_UNSUPPORTED
+        - UPLOAD_EXPIRED
+        - CHECKSUM_MISMATCH
+        - ASSET_CONFLICT
+        - PRECONDITION_FAILED
+        - INTERNAL
+        - ALBUM_EPOCH_CONFLICT
+        - ALBUM_EPOCH_STALE
+        - ALBUM_KEY_PENDING
+        - ALBUM_FORBIDDEN
+        - ALBUM_FROZEN
+        - ALBUM_MEMBER_LIMIT
+        - STORY_FORBIDDEN
+        - STORY_NOT_IN_ALBUM
+        - ALBUM_ITEM_LIMIT
+        - ALBUM_ITEM_FORBIDDEN
+        - ASSET_NOT_IN_LIBRARY
+        - ASSET_DELETE_CONFIRM_REQUIRED
+        - ALBUM_PASSWORD_REQUIRED
+        - ALBUM_PASSWORD_WRONG
+        - ALBUM_PASSWORD_LOCKED
+        - ALBUM_ROLE_INSUFFICIENT
+        - SHARE_LINK_LIMIT
+        - SHARE_LINK_NOT_FOUND
+        - SHARE_LINK_PASSWORD_REQUIRED
+        - SHARE_LINK_THROTTLED
+    ErrorBody:
+      type: object
+      required: [code, message, retryable]
+      additionalProperties: false
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+          description: 可读简述（不作为界面文案来源，界面文案由客户端按码映射）。
+        retryable:
+          type: boolean
+          description: 是否可退避重试（429/5xx 与部分 409 为 true）。
+        details:
+          type: object
+          additionalProperties: true
+          description: 客户端需要的结构化字段，例如 QUOTA_EXCEEDED 的 usedBytes/quotaBytes/needBytes。
+    ErrorResponse:
+      type: object
+      required: [ok, error]
+      additionalProperties: false
+      properties:
+        ok:
+          const: false
+        error:
+          $ref: '#/components/schemas/ErrorBody'
+    HealthResponse:
+      type: object
+      required: [ok, data]
+      properties:
+        ok:
+          const: true
+        data:
+          type: object
+          required: [status]
+          properties:
+            status:
+              type: string
+            env:
+              type: string
+              enum: [dev, test, prod]
+    CursorPage:
+      type: object
+      required: [nextCursor]
+      properties:
+        nextCursor:
+          type: [string, 'null']
+          description: null 表示没有更多数据。
+    Library:
+      type: object
+      description: 云图库元信息（§7.3 #41）。每用户唯一，不可创建第二个、不可转让。
+      required: [libraryId, lkWrapped, assetCount, usedBytes, seq, state]
+      properties:
+        libraryId:
+          $ref: '#/components/schemas/ResourceId'
+        lkWrapped:
+          type: string
+          format: byte
+          description: LK 被 MK 包裹后的密文（服务端不可解）。AAD 见 §8.16.2 P1-1。
+        alg:
+          type: string
+          enum: [xchacha20p1305-1]
+        keyVersion:
+          type: integer
+          description: MVP 恒为 1（LK 不轮换）。
+        assetCount:
+          type: integer
+        usedBytes:
+          type: integer
+          format: int64
+        state:
+          type: string
+          enum: [active, purged]
+        seq:
+          type: integer
+          format: int64
+    AssetVariant:
+      type: string
+      enum: [thumb, preview, original, video_poster]
+    ResourceRole:
+      type: string
+      enum: [photo, live_video, raw, adjustment, depth, other]
+    AssetResource:
+      type: object
+      description: 原始资源（P0-6）。Live Photo = photo + live_video；RAW+JPEG 两个资源各自一行。
+      required: [role, storageKey, contentType, plaintextSize, ciphertextSize, ciphertextSha256, header, chunkSize, isRequired]
+      properties:
+        role:
+          $ref: '#/components/schemas/ResourceRole'
+        storageKey:
+          type: string
+          description: 服务端按 (uid, assetId, role, variant) 生成，客户端不可提交（R33）。
+        contentType:
+          type: string
+          description: 唯一格式来源（P1-12），例如 image/heic、image/dng、video/quicktime。
+        plaintextSize:
+          type: integer
+          format: int64
+        ciphertextSize:
+          type: integer
+          format: int64
+        ciphertextSha256:
+          type: string
+          format: byte
+          description: 覆盖整个容器（含 header 与 chunk_size）。
+        header:
+          type: string
+          format: byte
+          description: 24 字节 secretstream header，每对象随机、随密文存（R35）。
+        chunkSize:
+          type: integer
+        isRequired:
+          type: boolean
+    AssetFile:
+      type: object
+      description: 派生变体（thumb/preview/video_poster），各自独立密钥与随机 header。
+      required: [resourceRole, variant, storageKey, ciphertextSize, ciphertextSha256, header, chunkSize, alg]
+      properties:
+        resourceRole:
+          $ref: '#/components/schemas/ResourceRole'
+        variant:
+          $ref: '#/components/schemas/AssetVariant'
+        storageKey:
+          type: string
+        ciphertextSize:
+          type: integer
+          format: int64
+        ciphertextSha256:
+          type: string
+          format: byte
+        header:
+          type: string
+          format: byte
+        chunkSize:
+          type: integer
+        alg:
+          type: string
+          enum: [xchacha20p1305-1]
+    Asset:
+      type: object
+      description: 素材（§7.2）。必属一个云图库，与相册是引用关系。
+      required: [assetId, libraryId, state, mediaType, source, dedupeTag, hashAlg, ciphertextSize, verifyState, isFavorite, seq]
+      properties:
+        assetId:
+          $ref: '#/components/schemas/ResourceId'
+        libraryId:
+          $ref: '#/components/schemas/ResourceId'
+        state:
+          type: string
+          enum: [active, trashed, purged]
+        mediaType:
+          type: string
+          enum: [photo, video]
+        source:
+          type: string
+          enum: [camera, screenshot, imported, other]
+        sourceDeviceId:
+          type: [string, 'null']
+        takenAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        takenTzOffset:
+          type: [integer, 'null']
+          description: EXIF 时区偏移（分钟）；按天分组用本地拍摄日（P1-9）。
+        width:
+          type: [integer, 'null']
+        height:
+          type: [integer, 'null']
+        durationMs:
+          type: [integer, 'null']
+        dedupeTag:
+          type: string
+          format: byte
+          description: HMAC(k_dedupe, BLAKE3-256(明文))；既是去重键也是 FK 派生输入（P0-1）。
+        hashAlg:
+          type: string
+          enum: [blake3-256-1]
+          description: 哈希算法版本；选定后永不切换（R34）。
+        ciphertextSize:
+          type: integer
+          format: int64
+        verifyState:
+          type: string
+          enum: [pending, verified, mismatch]
+        verifiedAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        isFavorite:
+          type: boolean
+        seq:
+          type: integer
+          format: int64
+        resources:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetResource'
+        files:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetFile'
+    Album:
+      type: object
+      description: 相册（叙事容器）。不持有素材所有权，只通过 album_items 引用（§8.0）。
+      required: [albumId, nameCt, keyEpoch, accessMode, historyPolicy, memberCount, itemCount, state]
+      properties:
+        albumId:
+          $ref: '#/components/schemas/ResourceId'
+        nameCt:
+          type: string
+          format: byte
+          description: 相册名密文（用当前 AK 加密）。
+        keyEpoch:
+          type: integer
+        accessMode:
+          type: string
+          enum: [members, members_and_password]
+        historyPolicy:
+          type: string
+          enum: [full, from_join]
+        coverAssetId:
+          oneOf:
+            - $ref: '#/components/schemas/ResourceId'
+            - type: 'null'
+        memberCount:
+          type: integer
+        itemCount:
+          type: integer
+        state:
+          type: string
+          enum: [active, frozen, trashed, deleted]
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    AlbumMember:
+      type: object
+      required: [userId, role, state, joinedEpoch]
+      properties:
+        userId:
+          $ref: '#/components/schemas/ResourceId'
+        role:
+          type: string
+          enum: [owner, upload, view]
+        state:
+          type: string
+          enum: [invited, active, removed, left]
+        joinedEpoch:
+          type: integer
+    AlbumItem:
+      type: object
+      description: 相册条目 = 一条引用。移除只删引用，不删素材、不释放配额（§8.10）。
+      required: [assetId, addedBy, wrappedFk, keyEpoch, state, addedAt]
+      properties:
+        assetId:
+          $ref: '#/components/schemas/ResourceId'
+        addedBy:
+          $ref: '#/components/schemas/ResourceId'
+        wrappedFk:
+          type: string
+          format: byte
+          description: FK 被加入时的 AK_epoch 包裹；AAD = item\x00albumId\x00assetId\x00epoch。
+        keyEpoch:
+          type: integer
+        storyId:
+          oneOf:
+            - $ref: '#/components/schemas/ResourceId'
+            - type: 'null'
+        state:
+          type: string
+          enum: [active, removed]
+        addedAt:
+          $ref: '#/components/schemas/Timestamp'
+    Story:
+      type: object
+      description: 故事（相册的下级对象、时间线的单位）。唯一必填字段是 storyDate。
+      required: [storyId, albumId, storyDate, keyEpoch, createdBy, state]
+      properties:
+        storyId:
+          $ref: '#/components/schemas/ResourceId'
+        albumId:
+          $ref: '#/components/schemas/ResourceId'
+        storyDate:
+          type: string
+          format: date
+        titleCt:
+          oneOf:
+            - type: string
+              format: byte
+            - type: 'null'
+          description: 标题可选；为空时客户端按 storyDate 渲染。
+        keyEpoch:
+          type: integer
+          description: 加密所用的 AK epoch；读取时按客户端已持有的信封过滤（P1-6）。
+        noteCt:
+          oneOf:
+            - type: string
+              format: byte
+            - type: 'null'
+        createdBy:
+          $ref: '#/components/schemas/ResourceId'
+        state:
+          type: string
+          enum: [active, removed]
+        updatedAt:
+          $ref: '#/components/schemas/Timestamp'
+    ShareLink:
+      type: object
+      description: 分享链接（冻结快照）。服务端只存密文，不持有 CK（§8.12）。
+      required: [linkId, albumId, state, snapshotItemCount, snapshotBytes, expiresAt, hitCount]
+      properties:
+        linkId:
+          $ref: '#/components/schemas/ResourceId'
+        albumId:
+          $ref: '#/components/schemas/ResourceId'
+        state:
+          type: string
+          enum: [active, revoked, expired]
+        snapshotItemCount:
+          type: integer
+          description: 创建时冻结的条目数，永不随之更新（R30）。
+        snapshotBytes:
+          type: integer
+          format: int64
+        expiresAt:
+          $ref: '#/components/schemas/Timestamp'
+        hitCount:
+          type: integer
+          format: int64
+        lastHitAt:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        createdAt:
+          $ref: '#/components/schemas/Timestamp'
+    ChangeEntry:
+      type: object
+      description: 单一变更日志的一条（§7.3 #14）。entity 多实体混合，客户端按 entity 分派。
+      required: [seq, scope, scopeId, entity, entityId, op]
+      properties:
+        seq:
+          type: integer
+          format: int64
+        scope:
+          type: string
+          enum: [library, album, account]
+        scopeId:
+          $ref: '#/components/schemas/ResourceId'
+        entity:
+          type: string
+          enum: [asset, album_item, story, album, member, share_link, library]
+        entityId:
+          $ref: '#/components/schemas/ResourceId'
+        op:
+          type: string
+          enum: [upsert, delete]
+        payload:
+          type: object
+          additionalProperties: true
+          description: 最小字段（状态、epoch、计数）；永不含内容。

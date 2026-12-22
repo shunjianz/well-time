@@ -1,0 +1,155 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GO_VERSION: "1.23.x"
+  SQLC_VERSION: "1.30.0"
+
+jobs:
+  server-lint:
+    name: 服务端 lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - name: gofmt
+        working-directory: server
+        run: |
+          out=$(gofmt -l . | grep -v '^db/gen/' || true)
+          if [ -n "$out" ]; then echo "以下文件未 gofmt："; echo "$out"; exit 1; fi
+      - name: go vet
+        working-directory: server
+        run: go vet ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: v1.62.2
+          working-directory: server
+          args: --config=../.golangci.yml
+
+  server-test:
+    name: 服务端测试（含契约测试）
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: wt
+          POSTGRES_PASSWORD: wt_ci_only
+          POSTGRES_DB: well_time
+          TZ: UTC
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U wt -d well_time"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgres://wt:wt_ci_only@127.0.0.1:5432/well_time?sslmode=disable
+      WTEST_DATABASE_URL: postgres://wt:wt_ci_only@127.0.0.1:5432/well_time?sslmode=disable
+      REDIS_URL: redis://127.0.0.1:6379/0
+      WT_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - name: 迁移可 up/down/up
+        working-directory: server
+        run: |
+          go run ./cmd/migrate -up
+          go run ./cmd/migrate -version
+          go run ./cmd/migrate -down
+          go run ./cmd/migrate -up
+      - name: go test
+        working-directory: server
+        run: go test -race -count=1 ./...
+
+  server-build:
+    name: 服务端编译
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache-dependency-path: server/go.sum
+      - name: 编译 api / worker / admin / migrate
+        working-directory: server
+        run: |
+          go build -trimpath -o ../bin/api ./cmd/api
+          go build -trimpath -o ../bin/worker ./cmd/worker
+          go build -trimpath -o ../bin/admin ./cmd/admin
+          go build -trimpath -o ../bin/migrate ./cmd/migrate
+
+  sqlc-verify:
+    name: sqlc 代码与 SQL 一致
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+      - uses: sqlc-dev/setup-sqlc@v4
+        with:
+          sqlc-version: ${{ env.SQLC_VERSION }}
+      - name: sqlc generate + 无差异校验
+        working-directory: server
+        run: |
+          sqlc generate
+          git diff --exit-code -- db/gen || (echo "db/gen 与 SQL 不一致，请本地执行 make sqlc 后提交"; exit 1)
+
+  share-page:
+    name: 分享页静态检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 零第三方脚本 + CSP 白名单
+        run: |
+          set -e
+          test -f apps/share-page/public/index.html
+          test -f apps/share-page/public/_headers
+          # 分享页禁止外链脚本与第三方资源（R18）
+          if grep -nE '(src|href)="https?://' apps/share-page/public/index.html; then
+            echo "分享页出现外部资源"; exit 1
+          fi
+          grep -q "default-src 'none'" apps/share-page/public/_headers
+
+  mobile:
+    name: 移动端 analyze/test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: pub get
+        working-directory: apps/mobile
+        run: flutter pub get
+      - name: analyze
+        working-directory: apps/mobile
+        run: flutter analyze
+      - name: test
+        working-directory: apps/mobile
+        run: flutter test

@@ -1,0 +1,29 @@
+# 真实密钥与环境文件永不入库
+deploy/.env
+.env
+*.env.local
+
+# 构建产物
+/bin/
+server/bin/
+*.exe
+
+# Go
+*.test
+*.out
+
+# Flutter / Dart
+apps/mobile/.dart_tool/
+apps/mobile/build/
+apps/mobile/.flutter-plugins
+apps/mobile/.flutter-plugins-dependencies
+
+# 编辑器与系统
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# 日志与临时文件
+*.log
+tmp/
