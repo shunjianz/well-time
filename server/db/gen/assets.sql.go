@@ -380,6 +380,28 @@ func (q *Queries) SetAssetFavorite(ctx context.Context, arg SetAssetFavoritePara
 	return result.RowsAffected(), nil
 }
 
+const setAssetVerifyState = `-- name: SetAssetVerifyState :execrows
+UPDATE assets
+SET verify_state = $2,
+    verified_at = CASE WHEN $2 = 'verified' THEN now() ELSE NULL END,
+    updated_at = now()
+WHERE id = $1 AND library_id = $3
+`
+
+type SetAssetVerifyStateParams struct {
+	ID          string
+	VerifyState string
+	LibraryID   string
+}
+
+func (q *Queries) SetAssetVerifyState(ctx context.Context, arg SetAssetVerifyStateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAssetVerifyState, arg.ID, arg.VerifyState, arg.LibraryID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertAssetFile = `-- name: UpsertAssetFile :exec
 INSERT INTO asset_files (
     asset_id, resource_role, variant, storage_key, ciphertext_size,

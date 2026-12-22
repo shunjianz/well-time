@@ -4,13 +4,20 @@ publish_to: none
 version: 0.1.0+1
 
 environment:
-  sdk: ">=3.5.0 <4.0.0"
+  # sodium_libs 3.4.6+2 起要求 sdk ^3.9.0 / flutter >=3.35.0（见 §6.3.1 密码学依赖）。
+  sdk: ">=3.9.0 <4.0.0"
 
 dependencies:
   flutter:
     sdk: flutter
   # 仅用于恢复码的 BIP39 校验位（SHA-256）与后续指纹计算，不涉及任何内容加密。
   crypto: ^3.0.5
+  # libsodium 的 Flutter 封装：XChaCha20-Poly1305 / secretstream 的唯一实现来源
+  # （§6.3.1、§12.3 R5：只用 libsodium 高层 API，禁止自研密码学）。
+  sodium_libs: ^3.4.6
+  # BLAKE3-256 明文指纹（§6.3.1：算法固定、不回退，hash_alg = blake3-256-1）；
+  # 纯 Dart 实现，指纹只在本机使用，不上传原值（§5.4）。
+  blake3_dart: ^1.0.0
 
 dev_dependencies:
   flutter_test:

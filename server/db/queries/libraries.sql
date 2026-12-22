@@ -17,3 +17,10 @@ SET used_bytes = used_bytes + sqlc.arg(delta_bytes)::bigint,
     asset_count = asset_count + sqlc.arg(delta_assets)::int
 WHERE id = sqlc.arg(id)
 RETURNING used_bytes, asset_count;
+
+-- name: BumpLibrarySeq :one
+-- 库内单调游标：素材行 seq 与同步事件共用，读侧按 seq 增量拉取。
+UPDATE libraries SET seq = seq + 1 WHERE id = $1 RETURNING seq;
+
+-- name: GetLibraryForUpdate :one
+SELECT * FROM libraries WHERE id = $1 FOR UPDATE;

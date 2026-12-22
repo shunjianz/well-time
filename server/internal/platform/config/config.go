@@ -84,6 +84,11 @@ type Config struct {
 	AccessTokenTTL  time.Duration
 	RefreshTokenTTL time.Duration
 
+	// PublicBaseURL 是 api 的对外地址：本地对象存储拼预签名 URL 用（生产走 S3，不读它）。
+	PublicBaseURL string
+	// ObjectRoot 是本地对象存储根目录（仅 dev/test）。
+	ObjectRoot string
+
 	S3 S3
 }
 
@@ -106,6 +111,8 @@ func Load() (*Config, error) {
 		WechatAppID:     getenv("WT_WECHAT_APP_ID", ""),
 		AccessTokenTTL:  getenvDuration("WT_ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL: getenvDuration("WT_REFRESH_TOKEN_TTL", 30*24*time.Hour),
+		PublicBaseURL:   getenv("WT_PUBLIC_BASE_URL", "http://127.0.0.1:8080"),
+		ObjectRoot:      getenv("WT_OBJECT_ROOT", "./var/objects"),
 		S3: S3{
 			Endpoint:        getenv("S3_ENDPOINT", ""),
 			Region:          getenv("S3_REGION", "us-east-1"),
@@ -148,6 +155,9 @@ func Load() (*Config, error) {
 	if cfg.IsProd() {
 		if cfg.S3.Endpoint == "" {
 			errs = append(errs, errors.New("生产环境必须配置 S3_ENDPOINT"))
+		}
+		if cfg.S3.AccessKeyID == "" || cfg.S3.SecretAccessKey == "" {
+			errs = append(errs, errors.New("生产环境必须配置 S3_ACCESS_KEY_ID 与 S3_SECRET_ACCESS_KEY"))
 		}
 		if cfg.WechatAppID != "" && cfg.WechatAppSecret == "" {
 			errs = append(errs, errors.New("配置了 WT_WECHAT_APP_ID 却缺少 WT_WECHAT_APP_SECRET"))

@@ -219,6 +219,161 @@ paths:
                       deviceId: { $ref: '#/components/schemas/ResourceId' }
         '401': { $ref: '#/components/responses/Error' }
         '412': { $ref: '#/components/responses/Error' }
+  /uploads:batch:
+    post:
+      summary: 批量申请上传目标（含秒传判定）
+      description: |
+        一次最多 50 项。storage_key 由服务端按 (uid, assetId, role, variant) 生成并绑定会话，
+        客户端不提交、也无法影响。同库命中 dedupeTag 且对象已在账上时返回 reused=true 与
+        已有素材的 assetId/storageKey，客户端跳过上传。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 50
+                  items: { $ref: '#/components/schemas/UploadRequestItem' }
+      responses:
+        '200':
+          description: 每个请求项一个目标
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: array
+                    items: { $ref: '#/components/schemas/UploadTarget' }
+        '401': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /uploads/{id}/complete:
+    post:
+      summary: 完成上传并校验
+      description: 合并分片后按声明的大小与 SHA-256 校验整容器；不一致即删除对象并返回 CHECKSUM_MISMATCH。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ResourceId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    required: [n, etag]
+                    properties:
+                      n: { type: integer, minimum: 1 }
+                      etag: { type: string }
+      responses:
+        '200':
+          description: 校验结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      storageKey: { type: string }
+                      verified: { type: boolean }
+                      size: { type: integer, format: int64 }
+                      ciphertextSha256: { type: string }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /uploads/{id}:
+    delete:
+      summary: 中止上传（幂等）
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ResourceId' }
+      responses:
+        '200':
+          description: 已中止
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      aborted: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+  /assets:batch:
+    post:
+      summary: 批量提交素材到自己的云图库（幂等）
+      description: |
+        不接收 storageKey；服务端按 (uid, assetId, role, variant) 计算并做三方校验
+        （会话已完成、对象属于本库、key 前缀属于本用户），任一不满足返回 STORAGE_KEY_FORBIDDEN(403)。
+        同 dedupeTag 已存在时返回已有 assetId（reused=true），不新建行、不重复计费。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assets]
+              properties:
+                assets:
+                  type: array
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/AssetInput' }
+      responses:
+        '200':
+          description: 入账结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/CommitResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /assets/{id}:
+    get:
+      summary: 素材详情与短时下载地址
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ResourceId' }
+      responses:
+        '200':
+          description: 详情（槽位含原始资源与派生变体）
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AssetDetail' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -369,6 +524,143 @@ components:
         nextCursor:
           type: [string, 'null']
           description: null 表示没有更多数据。
+    UploadRequestItem:
+      type: object
+      required: [assetId, variant, ciphertextSize, ciphertextSha256, chunkSize, dedupeTag]
+      additionalProperties: false
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        resourceRole:
+          type: string
+          enum: [photo, live_video, raw, adjustment, depth, other]
+          default: photo
+        variant:
+          type: string
+          enum: [original, thumb, preview, video_poster]
+        ciphertextSize: { type: integer, format: int64, minimum: 1 }
+        ciphertextSha256: { type: string, description: 32 字节十六进制，覆盖整个容器。 }
+        chunkSize: { type: integer, format: int64, minimum: 1, description: 容器内明文分片长度。 }
+        dedupeTag:
+          type: string
+          description: 32 字节十六进制；秒传判定与素材稳定标识（§5.4）。文档示例未列出该字段，但去重必须依赖它。
+    UploadTarget:
+      type: object
+      properties:
+        assetId:
+          $ref: '#/components/schemas/ResourceId'
+          description: 命中秒传时是**已有素材**的 ID。
+        resourceRole: { type: string }
+        variant: { type: string }
+        reused: { type: boolean }
+        storageKey: { type: string, description: 服务端生成；客户端只读。 }
+        uploadId: { $ref: '#/components/schemas/ResourceId' }
+        mode: { type: string, enum: [single, multipart] }
+        partSize: { type: integer, format: int64 }
+        parts:
+          type: array
+          items:
+            type: object
+            properties:
+              n: { type: integer }
+              url: { type: string, format: uri }
+              expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        completedParts:
+          type: array
+          description: 断点续传时已收到的分片号。
+          items: { type: integer }
+        size: { type: integer, format: int64 }
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+    AssetInput:
+      type: object
+      required: [assetId, mediaType, dedupeTag, files]
+      additionalProperties: false
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        mediaType: { type: string, enum: [photo, video] }
+        source: { type: string, enum: [camera, screenshot, imported, other] }
+        deviceId: { $ref: '#/components/schemas/ResourceId' }
+        takenAt: { $ref: '#/components/schemas/Timestamp' }
+        takenTzOffset: { type: integer, description: 分钟。 }
+        width: { type: integer }
+        height: { type: integer }
+        durationMs: { type: integer }
+        dedupeTag: { type: string }
+        hashAlg: { type: string, enum: [blake3-256-1] }
+        files:
+          type: array
+          minItems: 1
+          maxItems: 8
+          items:
+            type: object
+            required: [variant, ciphertextSize, ciphertextSha256, header, chunkSize]
+            additionalProperties: false
+            properties:
+              resourceRole:
+                type: string
+                enum: [photo, live_video, raw, adjustment, depth, other]
+                default: photo
+              variant: { type: string, enum: [original, thumb, preview, video_poster] }
+              storageKey:
+                type: string
+                description: 明确禁止：出现即 STORAGE_KEY_FORBIDDEN(403)。
+              ciphertextSize: { type: integer, format: int64 }
+              ciphertextSha256: { type: string }
+              alg: { type: string, enum: [xchacha20p1305-1] }
+              header: { type: string, format: byte, description: 24 字节随机 header。 }
+              chunkSize: { type: integer }
+              plaintextSize:
+                type: integer
+                format: int64
+                description: 原始资源必填（asset_resources.plaintext_size）。
+              contentType:
+                type: string
+                description: 原始资源必填；是唯一格式来源（P1-12）。
+              isRequired: { type: boolean, default: true }
+    CommitResult:
+      type: object
+      properties:
+        accepted: { type: integer }
+        reused: { type: integer }
+        seq: { type: integer, format: int64 }
+        usageBytes: { type: integer, format: int64 }
+        assets:
+          type: array
+          items:
+            type: object
+            properties:
+              assetId: { $ref: '#/components/schemas/ResourceId' }
+              verifyState: { type: string, enum: [pending, verified, mismatch] }
+              reused: { type: boolean }
+    AssetDetail:
+      type: object
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        mediaType: { type: string }
+        source: { type: string }
+        verifyState: { type: string, enum: [pending, verified, mismatch] }
+        verifiedAt: { $ref: '#/components/schemas/Timestamp' }
+        takenAt: { $ref: '#/components/schemas/Timestamp' }
+        width: { type: integer }
+        height: { type: integer }
+        durationMs: { type: integer }
+        ciphertextSize: { type: integer, format: int64 }
+        isFavorite: { type: boolean }
+        slots:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              variant: { type: string }
+              url: { type: string, format: uri }
+              expiresAt: { $ref: '#/components/schemas/Timestamp' }
+              ciphertextSize: { type: integer, format: int64 }
+              ciphertextSha256: { type: string }
+              header: { type: string, format: byte }
+              chunkSize: { type: integer }
+              contentType: { type: string }
+              plaintextSize: { type: integer, format: int64 }
+              isRequired: { type: boolean }
     DeviceInput:
       type: object
       required: [id, name, platform]

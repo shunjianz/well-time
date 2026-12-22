@@ -20,10 +20,14 @@ VALUES ($1, $2, $3, $4, $5);
 SELECT * FROM share_link_items WHERE link_id = $1 ORDER BY asset_id, variant;
 
 -- name: MarkShareLinkItemsUnavailableByAsset :execrows
--- 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+-- 素材彻底删除时调用（worker）：保留快照行、置不可用，同时销毁 wrapped_fk（密钥一并销毁）。
 UPDATE share_link_items
-SET state = 'unavailable', unavailable_at = now()
+SET state = 'unavailable', unavailable_at = now(), wrapped_fk = NULL
 WHERE asset_id = $1 AND state = 'active';
+
+-- name: DeleteShareLinkItems :execrows
+-- 撤销/过期时由应用层在同一事务里先删 items，再删 share_links 行（v2.2：link 侧不再级联）。
+DELETE FROM share_link_items WHERE link_id = $1;
 
 -- name: CountShareLinkItemsByState :one
 SELECT count(*)::bigint AS count FROM share_link_items WHERE link_id = $1 AND state = $2;

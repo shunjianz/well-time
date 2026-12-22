@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 | v2.1（开发基线。v1.1 产品定位/应用锁/分享链接；v1.2 云图库与相册分离；v1.3 定名「娓娓时光」+ 本地清理；v1.4 微信/手机号登录 + 5 GiB；v1.5 slogan；v1.6 链接快照；v1.7 相册回归核心载体、取消全局时间线；v1.8 事件更名「故事」；v1.9 故事创建极简（单 `story_date`）；v2.0 取消私密相册、配额不做预留；**v2.1 技术终审修订：`FK` 由 `dedupeTag` 派生、变体密钥独立 + 随机 header、哈希去回退、`storageKey` 服务端生成、加密/传输两阶段、`asset_resources` 多资源、秒传复用素材、`changes` 单一变更日志、分享页 CSP 白名单**） |
+| 版本 | v2.2（开发基线。v1.1 产品定位/应用锁/分享链接；v1.2 云图库与相册分离；v1.3 定名「娓娓时光」+ 本地清理；v1.4 微信/手机号登录 + 5 GiB；v1.5 slogan；v1.6 链接快照；v1.7 相册回归核心载体、取消全局时间线；v1.8 事件更名「故事」；v1.9 故事创建极简（单 `story_date`）；v2.0 取消私密相册、配额不做预留；v2.1 技术终审修订：`FK` 由 `dedupeTag` 派生、变体密钥独立 + 随机 header、哈希去回退、`storageKey` 服务端生成、加密/传输两阶段、`asset_resources` 多资源、秒传复用素材、`changes` 单一变更日志、分享页 CSP 白名单；**v2.2 开发口径对齐：`changes.xmin` → `commit_xid`、`users.uk_pub` 保持单列不做签名、`share_link_items` 去 CASCADE 并加 `state`、AAD 分隔符 0x00 + 容器 magic `WTCT`**） |
 | 日期 | 2026-12-22 |
 | 作者 | 架构师 |
 | 适用范围 | 从零到首个可上线版本，含后续演进预留 |
@@ -505,7 +505,7 @@ header     = random(24B)                               // 由 libsodium 生成�
 - **同库内秒传**：同一用户多设备重复备份、或"备份过的图又被系统重复导出"→ 命中 `(library_id, dedupe_tag)` → 不上传字节，只补一条引用/元数据。
 - **明文哈希不出设备**：服务端只见 HMAC 后的 tag；`dedupeTag` 作为密钥输入后，其语义升级为"素材稳定标识"，接口返回它时按本库鉴权（不是公开字段）。
 - **确定性密钥 + 随机 header（v2.1 修正，原"确定性 nonce"作废）**：密钥确定性（`FK_variant` 可重算），但每个对象、每次加密的 24 B header 由 libsodium **随机生成并随密文存储**。不追求"同明文同密文"：跨用户去重靠 `dedupeTag`、同库秒传靠唯一键，**都不需要密文相同**；用哈希当 nonce 会在多档变体之间造成 nonce 复用（AEAD 红线，R5 同级）。
-- **三档变体各自独立密钥**：`FK_variant` 由 `FK` 按变体名派生，`thumb`/`preview`/`original` 互不可推导；容器格式写死为 `[magic(4) | version(1) | header(24) | chunk_size(4) | chunks…]`，`ciphertext_sha256` 覆盖整个容器（含 header），服务端校验才有意义。
+- **三档变体各自独立密钥**：`FK_variant` 由 `FK` 按变体名派生，`thumb`/`preview`/`original` 互不可推导；容器格式写死为 `[magic(4)="WTCT" | version(1)=1 | header(24) | chunk_size(4, BE) | chunks…]`，`chunk_size` 为每片明文长度（末片可短），`ciphertext_sha256` 覆盖整个容器（含 magic 与 header），服务端校验才有意义。
 - **新设备可重算**（v2.1 修正 P0-1）：`FK` 只依赖 `LK` 与 `dedupeTag`，而 `dedupeTag` 是服务端元数据。换机/重装/本地清理后，拿到 `LK` 即可对任意素材重算 `FK` 并解密——**不需要本地明文哈希，也不需要每素材存 `FK` 信封**。
 - **秒传即复用素材**（v2.1）：`uploads:batch` 命中 `(library_id, dedupe_tag)` 时返回 `{"reused":true,"assetId":"<已有素材>"}`，客户端把本地记录合并到该 `assetId` 并**不再调用 `assets:batch` 新建行**；`assets` 保持 `UNIQUE(library_id,dedupe_tag)`，`storage_objects.refcount` 随之删除（每个对象只属一个素材，v2.1）。
 - **多相册引用同一素材**：库里只有一份对象，`album_items` 里有多条引用；引用各自携带自己的 `wrapped_fk`（用各自的 `AK_epoch` 包同一个 `FK`）。**这是引用模型的直接红利**：同一张图可以同时出现在"2026 春节"和"给妈妈看"两个相册里，不占双份空间。
@@ -932,7 +932,7 @@ CREATE TABLE users (
   argon2_params       jsonb NOT NULL,                -- {m,t,p}，便于未来升级参数
   mk_envelope_recovery bytea NOT NULL,               -- MK 被 KEK_rec 包裹（恢复码路径，主路径）
   mk_envelope_pass    bytea,                         -- MK 被 KEK_pass 包裹（独立口令，可选第二份）
-  uk_pub              bytea NOT NULL,                -- UK 公钥（X25519），公开
+  uk_pub              bytea NOT NULL,                -- UK 公钥（X25519，单列；**MVP 不做签名，不拆 enc/sig**，v2.2）
   uk_priv_wrapped     bytea NOT NULL,                -- UK 私钥被 MK 包裹
   state               text  NOT NULL DEFAULT 'active',  -- active | pending_deletion | disabled
   deletion_due_at     timestamptz,                   -- 注销冷静期
@@ -1135,8 +1135,8 @@ CREATE TABLE asset_files (
   variant             text NOT NULL,                   -- thumb | preview | video_poster
   storage_key         text NOT NULL,                   -- 对象 key（服务端生成，客户端不可提交）
   ciphertext_size     bigint NOT NULL,
-  ciphertext_sha256   bytea NOT NULL,                  -- 覆盖整个容器（含 header），服务端可验证
-  header              bytea NOT NULL,                  -- 24B 随机 header
+  ciphertext_sha256   bytea NOT NULL,                  -- 覆盖整个容器（含 magic、version 与 header），服务端可验证
+  header              bytea NOT NULL,                  -- 24B 随机 header（容器内为明文前置，不是密文）
   chunk_size          int   NOT NULL,
   alg                 text NOT NULL DEFAULT 'xchacha20p1305-1',  -- 算法套件标识
   PRIMARY KEY (asset_id, resource_role, variant)
@@ -1210,18 +1210,26 @@ CREATE INDEX ON share_links (album_id, state);
 CREATE INDEX ON share_links (state, expires_at) WHERE state = 'active';  -- 到期清理扫描
 
 -- 链接快照：**创建时一次性写入，之后与相册彻底解耦**
--- 相册新增/移除条目都不改写本表；唯一会改它的是"撤销链接"（删行）与"素材被彻底删除"（级联删行，§8.12.2）
+-- 相册新增/移除条目都不改写本表；会改它的只有两件事：撤销链接（应用层删行）与素材彻底删除（置 state='unavailable'，行保留，§8.12.2）
 CREATE TABLE share_link_items (
-  link_id             char(16) NOT NULL REFERENCES share_links(id) ON DELETE CASCADE,
-  asset_id            char(16) NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  link_id             char(16) NOT NULL REFERENCES share_links(id) ON DELETE RESTRICT,  -- v2.2：不再 CASCADE；撤销时同事务显式删行
+  asset_id            char(16) NOT NULL,               -- v2.2：不建外键——素材彻底删除后快照行必须保留
   variant             text NOT NULL,                   -- thumb | preview | original | video_poster
-  wrapped_fk          bytea NOT NULL,                  -- FK 被 CK 包裹；撤销即删这一行
+  wrapped_fk          bytea,                           -- FK 被 CK 包裹；state='unavailable' 时为 NULL（密钥一并销毁）
+  state               text NOT NULL DEFAULT 'active',  -- active | unavailable（v2.2）
+  unavailable_at      timestamptz,                     -- 素材被彻底删除的时间
   alg                 text NOT NULL DEFAULT 'xchacha20p1305-1',
   created_at          timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (link_id, asset_id, variant)
+  PRIMARY KEY (link_id, asset_id, variant),
+  CHECK (state IN ('active','unavailable')),
+  CHECK ((state = 'active') = (wrapped_fk IS NOT NULL))
 );
-CREATE INDEX ON share_link_items (asset_id);           -- 资产被删/被清理时的级联
+CREATE INDEX ON share_link_items (asset_id);           -- 素材彻底删除时按 asset_id 批量置 unavailable
+```
 
+> **v2.2 变更说明**：`asset_id` 上的 `ON DELETE CASCADE` 会让"素材 60 天到期硬删"把快照行一并带走，分享页就只剩一个空洞（甚至 500）；改为**行保留 + `state='unavailable'`**，页面按占位显示「该内容已不可用」，`snapshot_item_count` 不变。`link_id` 的 CASCADE 也去掉：撤销/过期时由应用层在同一事务里先删 items、再删 `share_links` 行，避免"父行没了、子行还在"的隐式行为。
+
+```sql
 -- 匿名访问计数：不存身份，只存 IP 哈希，保留 7 天（§6.6、§8.12.6）
 CREATE TABLE share_link_hits (
   id                  bigserial PRIMARY KEY,           -- 内部用，不对外
@@ -1281,11 +1289,11 @@ CREATE TABLE changes (
   entity_id           char(16) NOT NULL,
   op                  text NOT NULL,                   -- upsert | delete
   payload             jsonb,                           -- 最小字段（状态、epoch、计数），**永不含内容**
-  xmin                xid8 NOT NULL DEFAULT pg_current_xact_id(),  -- 提交水位用
+  commit_xid          xid8 NOT NULL DEFAULT pg_current_xact_id(),  -- 提交水位（v2.2 改名，避开 PG 系统列名 `xmin`）
   created_at          timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX ON changes (scope, scope_id, seq);
--- 读法：只返回 xid8 < pg_snapshot_xmin(pg_current_snapshot()) 的行，避免"未提交的小 seq 被跳过"
+-- 读法：只返回 commit_xid < pg_snapshot_xmin(pg_current_snapshot()) 的行，避免"未提交的小 seq 被跳过"
 
 -- 每个相册恰有一个 owner（v2.1，P1-11）
 CREATE UNIQUE INDEX ON album_members (album_id) WHERE role = 'owner' AND state = 'active';
@@ -1610,15 +1618,19 @@ GET https://api.well-time.com/v1/s/7T3ZP8VA9H4M2KXQ
     }
 
 GET https://api.well-time.com/v1/s/7T3ZP8VA9H4M2KXQ/items?cursor=
-→ { "items": [ { "assetId": "9H4M2KXQ7T3ZP8VA", "variants": [
+→ { "items": [ { "assetId": "9H4M2KXQ7T3ZP8VA", "state": "active", "variants": [
        { "variant": "preview", "wrappedFk": "base64…",
          "url": "https://cdn…?X-Amz-Expires=300&…", "expiresAt": "…" } ] } ],
     "nextCursor": null }
+
+// state='unavailable'（素材已彻底删除）→ 该 item 没有 wrappedFk、没有 url，页面显示「该内容已不可用」
 ```
 
 ```js
-// 浏览器内（libsodium.js）：CK 解 wrappedFk，再解密文；aad 绑定三元组防跨链接挪用
-const fk  = aeadDecrypt(ck, wrappedFk, utf8(`${linkId}|${assetId}|${variant}`));
+// 浏览器内（libsodium.js）：CK 解 wrappedFk，再解密文；AAD 字段用 0x00 分隔（v2.2）
+const NUL = Uint8Array.of(0);
+const aad = concat(utf8("link"), NUL, utf8(linkId), NUL, utf8(assetId), NUL, utf8(variant));
+const fk  = aeadDecrypt(ck, wrappedFk, aad);
 const img = aeadDecryptStream(fk, await (await fetch(url)).arrayBuffer());
 ```
 
@@ -2255,7 +2267,7 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
  ├─ ③ INSERT tombstones(scope='library', entity='asset', …)
  │    INSERT tombstones(scope='album',   entity='album_item', …)   ← 每条受影响的相册各一条
  ├─ ④ UPDATE libraries SET asset_count = asset_count - 1（**used_bytes 不变**，对象还在；60 天后清理时才减）
- └─ ⑤ 提交 → 异步 job 在 60 天后：删对象 → 删 asset_files/asset_resources → 删 assets 行 → 删残留 album_items（v2.1 无 refcount）
+ └─ ⑤ 提交 → 异步 job 在 60 天后：把该素材在全部链接里的 `share_link_items` 置 `state='unavailable'`、`wrapped_fk=NULL`（**行保留**）→ 删对象 → 删 asset_files/asset_resources → 删 assets 行 → 删残留 album_items（v2.2 无 refcount、无级联）
 ```
 
 **回滚/补偿规则**：任何一步失败则整体回滚（都在一个事务里）；对象删除失败时**不回滚业务状态**（那会让用户看到"删了又回来了"），而是让 job 重试并在告警里累计。**宁可对象多留几小时，也不让用户看到状态倒退。**
@@ -2293,8 +2305,8 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
  ├─ 取 FK 的来源：**用该条目 `key_epoch` 对应的 `AK` 解 `album_items.wrapped_fk`**
  │    （不是自己的 LK——被引用的素材可能是其他成员上传的，owner 拿不到他们的 LK）
  ├─ 生成 CK（32B CSPRNG，每条链接一把）
- ├─ 对每个选中条目的每个变体：wrapped_fk = AEAD(CK, FK, aad = linkId‖assetId‖variant)
- │    （AAD 绑定三元组：把 A 链接的包裹挪到 B 链接会解封失败）
+ ├─ 对每个选中条目的每个变体：wrapped_fk = AEAD(CK, FK, aad = "link"\x00 linkId \x00 assetId \x00 variant)
+ │    （AAD 绑定三元组、字段间用 0x00 分隔：把 A 链接的包裹挪到 B 链接会解封失败）
  ├─ 无密码：URL = https://share.well-time.com/s/{linkId}#k={CK}
  └─ 有密码：URL = https://share.well-time.com/s/{linkId}#p={pwdSalt}&kdf=argon2id-64m-t3
               CK 由 KEK_link 包裹后存服务端（ck_wrapped_by_pwd），fragment 里不含 CK
@@ -2325,12 +2337,13 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
 | 快照语义 | 创建时固定资产集合；**之后相册新增或移除条目都不反映到已发出的链接上**（双向冻结） | 否则"我发的链接"会随相册变化而变：新增会扩大披露面，移除会让对方以为"内容被撤"。要更新就**重新生成一条并重新分享** |
 | 规模上限 | 单链接 ≤200 个资产；单相册活跃链接 ≤20 条（`SHARE_LINK_LIMIT`） | 防止"链接当相册用"与列表/带宽失控 |
 | 有效期 | 1h / 24h / 7d（默认）/ 30d；**不提供永久** | 转发不可避免，只能用时间窗限制泄露半径；30 天是产品与法务的折中上限（DB 有 CHECK） |
-| 撤销 | `DELETE /share-links/{linkId}`：先删 `wrapped_fk` 再删行；幂等 | 密钥销毁最可靠：即使对象、CDN 缓存、浏览器缓存都还在，也无法解密 |
-| 素材被删/进回收站 | item 立即取不到对象（列表显示"不可用"） | 不复制内容 ⇒ 生命周期跟**素材**一致 |
+| 撤销 | `DELETE /share-links/{linkId}`：同一事务内先 `DELETE share_link_items`（销毁 `wrapped_fk`）、再删 `share_links` 行；幂等 | 密钥销毁最可靠：即使对象、CDN 缓存、浏览器缓存都还在，也无法解密；v2.2 去掉 CASCADE 后由应用层显式完成这一顺序 |
+| 素材进回收站（60 天内） | item 取不到对象 → 页面显示"不可用"，`state` 仍为 `active`（可恢复） | 回收站可恢复，此时不应把快照行永久标死 |
+| 素材被彻底删除（60 天到期或"提前彻底删除"） | Worker **同事务**把该素材在全部链接里的行置 `state='unavailable'`、`wrapped_fk=NULL`、`unavailable_at=now()`；**行保留**、`snapshot_item_count` 不变；分享页该项显示「该内容已不可用」 | v2.2：行不能跟着 `assets` 一起消失（去掉了 `ON DELETE CASCADE`），否则页面会出现空洞或 500；同时销毁信封，彻底切断解密可能 |
 | 素材被移出相册 | **不影响已发出的链接**：`share_link_items` 是快照行，不随 `album_items` 的 `removed` 变化 | 快照的语义就是"发出去的是什么，就一直是那些"；否则移除条目等于远程撤走对方已看到的内容，且会造成"链接里少了张图"的困惑 |
 | 相册新增条目 | **不影响已发出的链接**（`snapshot_item_count` 恒定） | 同上；新内容要另建链接。用户若想"更新给对方看"，必须显式重新生成并重新分享（文案见 §2.4） |
 | 到期清理 | Worker 每小时扫 `state='active' AND expires_at<now()` | 与回收站清理同一套 jobs 机制 |
-| 相册删除/冻结 | 同事务作废该相册全部链接 | 快照虽已冻结，但链接仍然"挂在相册上"（`share_links.album_id`）：册没了，链接必须一起死。**相册在 30 天内被恢复时，链接也不恢复**——URL 已经流出去，复活它等于悄悄扩大披露面 |
+| 相册删除/冻结 | 同事务作废该相册全部链接（先删 `share_link_items`，再删 `share_links`） | 快照虽已冻结，但链接仍然"挂在相册上"（`share_links.album_id`）：册没了，链接必须一起死。**相册在 30 天内被恢复时，链接也不恢复**——URL 已经流出去，复活它等于悄悄扩大披露面 |
 
 #### 8.12.3 只读边界（写死，不给它长出来的机会）
 
@@ -2643,7 +2656,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 
 ---
 
-### 8.16 v2.1 技术修订对照（终审 P0 与关键 P1）
+### 8.16 技术修订对照（v2.1 九项 P0/关键 P1 + v2.2 四处口径）
 
 > 本节是开发实现的**强制口径**：与前面章节冲突时，以本节为准（其余章节已同步改写）。
 
@@ -2652,7 +2665,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 | 项 | 问题 | v2.1 规则（实现口径） | 落点 |
 | --- | --- | --- | --- |
 | P0-1 | `FK` 由明文哈希派生，换机/重装/清理后解不开自己的库 | `FK = HKDF(LK,"fk"‖dedupeTag)`，`dedupeTag` 由服务端元数据返回；**不存 `FK` 信封**；新设备用 `LK` 重算即可解密任意素材 | §5.4、§7.2、§8.9 |
-| P0-2 | 三档变体共用 `FK` 与"确定性 nonce" → nonce 复用 | 每变体独立密钥 `FK_variant = HKDF(FK,"variant"‖variant)`；**header 24B 随机、随密文存**；容器 `[magic \| ver \| header \| chunk_size \| chunks]`；`ciphertext_sha256` 覆盖整容器 | §5.4、§7.2、§8.16.2 |
+| P0-2 | 三档变体共用 `FK` 与"确定性 nonce" → nonce 复用 | 每变体独立密钥 `FK_variant = HKDF(FK,"variant"‖variant)`；**header 24B 随机、随密文存**；容器 `[magic="WTCT" \| ver=1 \| header \| chunk_size \| chunks]`；`ciphertext_sha256` 覆盖整容器 | §5.4、§7.2、§8.16.2 |
 | P0-3 | BLAKE3 可回退 SHA-256，哈希参与 KDF | **删除运行期回退**；`libraries.hash_alg`/`assets.hash_alg` 版本化（`blake3-256-1`）；FFI 加载失败时**阻止上传**（`HASH_ALG_UNSUPPORTED`），不降级 | §2.2、§5.4、§7.2 |
 | P0-4 | `assets:batch` 接受客户端 `storageKey`；链接可塞任意 `assetId` | key **服务端生成**，绑定 `upload_sessions`；三重校验（uid 前缀 / `storage_objects.library_id` / 会话 `completed`）→ `STORAGE_KEY_FORBIDDEN`；建链接校验条目属于 `album_items(active)` → `SHARE_ITEM_NOT_IN_ALBUM` | §7.3 #11/#35、§7.5 |
 | P0-5 | "后台即锁清密钥"与"后台上传 3000 张"互斥 | **两阶段**：整理（加密）仅前台/充电窗口 → 加密队列落盘；后台只续传密文；未加密项显示"等待解锁后继续"；文案不承诺"关掉也整理" | §5.1.1、§8.15.4 |
@@ -2665,14 +2678,14 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 
 | 项 | 规则 | 落点 |
 | --- | --- | --- |
-| P1-1 | **所有信封绑定 AAD**：`mk_envelope_recovery` 用 `"mk\x00"‖userId‖kdfId`，`lk_wrapped` 用 `"lk\x00"‖userId‖libraryId`，`album_key_envelopes` 用 `"ak\x00"‖albumId‖epoch‖userId`，`album_items.wrapped_fk` 用 `"item\x00"‖albumId‖assetId‖epoch`，`share_link_items.wrapped_fk` 用 `"link\x00"‖linkId‖assetId‖variant`；解封前校验 AAD，失败即 `AEAD_MISMATCH` | §6.3、§7.2 |
-| P1-2 | **`UK` 必须具备签名能力**（X25519 + Ed25519 两把，或 XEdDSA）：成员代补信封时由 owner 或任一代劳者签名，客户端验签后才接受，防信封投毒；`uk_pub` 字段拆 `uk_enc_pub`/`uk_sig_pub` | §6.3.2、§7.2 |
+| P1-1 | **所有信封绑定 AAD，字段分隔符统一 `0x00`**（`AAD = domain ‖ 0x00 ‖ field…`，末尾不加分隔符）：`mk_envelope_recovery` 用 `"mk"\x00userId\x00kdfId`，`lk_wrapped` 用 `"lk"\x00userId\x00libraryId`，`album_key_envelopes` 用 `"ak"\x00albumId\x00epoch\x00userId`，`album_items.wrapped_fk` 用 `"item"\x00albumId\x00assetId\x00epoch`，`share_link_items.wrapped_fk` 用 `"link"\x00linkId\x00assetId\x00variant`；解封前校验 AAD，失败即 `AEAD_MISMATCH` | §6.3、§7.2 |
+| P1-2 | **`UK` 只保留 X25519 一把：`users.uk_pub` 单列，MVP 不做信封签名**（不拆 `uk_enc_pub`/`uk_sig_pub`）：代补信封只允许 owner 或已在册成员，`album_key_envelopes.created_by` 落库；客户端只接受 AAD 命中的信封，且 `created_by` 必须是该册成员。"成员伪造他人信封"是**已知残余风险**（Phase 2 引入 Ed25519 签名后再收口），MVP 靠"邀请与代补全部记录 `created_by`、成员页可审计"降低影响 | §6.3.2、§7.2 |
 | P1-3 | **KDF 参数随信封存、解密只用信封内参数**（禁止"按设备当前档位"解旧信封）；Argon2id 一律走原生 C（libsodium），不进 Dart isolate；解锁延迟目标改为**中端机 P50 ≤800 ms、P95 ≤1.5 s**（原"≤400 ms"偏乐观）；浏览器链接页默认 32 MiB/t=3 | §6.3.1、§8.13.2、§8.12.4 |
 | P1-4 | **应用锁抗离线爆破 + 重置语义**：`LDK` 封装在 `KEK_local` 之外再绑一层 Secure Enclave / Android Keystore（StrongBox 优先）硬件密钥，封装拷走也无法离线穷举；系统设备密码只能"**重置应用锁 + 清本地缓存**"，不能"解锁并保留数据"，重置后仍需登录 + 恢复码才能看云端 | §8.13.5、附录 C |
 | P1-5 | 链接密码与相册口令**统一强度策略**：≥6 位且非纯数字，或生成式 6 词；纯 6 位数字仅允许"临时链接"，创建页默认给生成式口令 | §8.5.1、§8.12.4 |
 | P1-6 | **`stories.key_epoch` + rekey 重封故事文本**（v2.0 已落地：`stories.key_epoch NOT NULL`，时间线按成员 `joined_epoch` 过滤）；v2.1 起**视为不可回退项**，不得改回"故事文本永不重封" | §7.2、§8.0.2、附录 E.1 |
 | P1-7 | `GET /albums/{id}/keys` **只返回 `epoch ≥ joined_epoch` 的信封**；成员被移除时同事务删除其未领取信封 | §7.3 #27 |
-| P1-8 | `share_link_items` 不使用 `ON DELETE CASCADE`：素材被彻底删除时保留行、标 `unavailable`，页面显示"该内容已不可用"而不是整条链接 500 | §7.2、§8.12.2 |
+| P1-8 | `share_link_items` **不使用 `ON DELETE CASCADE`**：`asset_id` 不建外键，素材彻底删除时 Worker 同事务置 `state='unavailable'`、`wrapped_fk=NULL`、`unavailable_at=now()`；行保留、`snapshot_item_count` 不变，页面显示「该内容已不可用」而不是空洞或 500；撤销/过期由应用层先删 items 再删 `share_links` | §7.2、§8.12.2 |
 | P1-9 | `assets.taken_tz_offset` 记录拍摄地时区偏移；按天分组用**本地拍摄日**（`taken_at AT TIME ZONE offset`），跨时区不重排 | §7.2、§8.14 |
 | P1-10 | 相册宫格/时间线补索引：`album_items(album_id, story_id, added_at DESC)`、`album_items(album_id, state, added_at DESC)`，禁止按 `assets.taken_at` join 排序 | §7.2 |
 | P1-11 | `album_members` 加**唯一 owner** 部分索引（已在 §7.2 落地）；`storage_objects.refcount` 删除（已落地） | §7.2 |
@@ -2694,6 +2707,17 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 #### 8.16.3 与 v2.0 的差异（一句话）
 
 `FK` 改由 `dedupeTag` 派生、变体密钥独立且 header 随机、哈希去回退并版本化、`storageKey` 服务端生成、加密/传输入为两阶段、资产支持多原始资源、秒传复用素材且本地索引改复合主键、同步改单一 `changes` 日志、分享页 CSP 显式白名单——**这九项都是把"优化写法"改回"可验证的正确实现"，不改变任何产品语义**。
+
+#### 8.16.4 v2.2 开发口径对齐（4 处，仅此 4 处）
+
+| # | 项 | v2.2 口径 | 落点 |
+| --- | --- | --- | --- |
+| 1 | 同步水位列名 | `changes.xmin` → **`commit_xid`**（`xid8 NOT NULL DEFAULT pg_current_xact_id()`）。原列名与 PG 系统列 `xmin` 重名，`SELECT *` 与 ORM 映射都会取到系统列，已按 `xid8` 落地故直接改名 | §7.2 `changes` DDL |
+| 2 | `UK` 能力 | **`users.uk_pub` 保持单列（X25519），MVP 不做签名**，不拆 `uk_enc_pub`/`uk_sig_pub`；代补信封只允许 owner 与在册成员，`album_key_envelopes.created_by` 落库可审计；成员伪造信封为已知残余风险，Phase 2 再加签名 | §7.2 `users` DDL、§8.16.2 P1-2 |
+| 3 | 分享快照的素材删除 | `share_link_items` **去掉两处 `ON DELETE CASCADE`**，`asset_id` 不建外键；新增 `state ∈ {active, unavailable}` 与 `unavailable_at`；素材彻底删除时保留行、`wrapped_fk=NULL`，页面显示「该内容已不可用」；撤销时应用层同事务先删 items 再删链接 | §7.2 DDL、§8.12.2 |
+| 4 | 编码常量 | **AAD 字段分隔符统一 `0x00`**（`domain 0x00 field…`，末尾不加）；**容器 magic 固定为 ASCII `WTCT`**（4 字节，`57 54 43 54`），紧随 `version=1` | §5.4 容器格式、§8.16.2 P1-1、§8.12.1 |
+
+> v2.2 **只对齐这 4 处实现口径**，不改产品语义、不改其余章节；与 v2.1 冲突时以本表为准。
 
 ---
 
@@ -3231,7 +3255,7 @@ well-time/
 - [ ] **换机可解（P0-1）**：清空本地库 → 重装 → 登录 → 输入恢复码 → **未进入任何相册**的素材可下载并逐字节一致；全程不依赖任何本地明文哈希
 - [ ] **本地清理后可解（P0-1）**：用清理功能删掉本机全部原文件（云端不动），同一设备立即在线解密任意素材成功
 - [ ] **变体密钥独立（P0-2）**：同一素材的 `thumb`/`preview`/`original` 三份密文互为不可推导；两份不同明文加密后 header 不重复；`FK_variant` 由 `HKDF(FK,"variant"‖variant)` 算出，代码中不存在"共用 FK 的确定性 nonce"分支
-- [ ] **header 随机且随密文存（P0-2）**：每个对象加密生成新的 24 B header；容器 `[magic|version|header|chunk_size|chunks]` 解析通过；`ciphertext_sha256` 覆盖含 header 的全容器，篡改 header 后服务端校验失败
+- [ ] **header 随机且随密文存（P0-2）**：每个对象加密生成新的 24 B header；容器 `[magic="WTCT"|version=1|header|chunk_size|chunks]` 解析通过；`ciphertext_sha256` 覆盖含 magic 与 header 的全容器，篡改 header 或 magic 后服务端校验失败
 - [ ] **哈希不回退（P0-3）**：iOS / Android / arm64 / x86_64 四端对 5 类文件算出的 `dedupeTag` 与 `FK` 完全一致；人为使 BLAKE3 FFI 加载失败 → 上传被阻止并返回 `HASH_ALG_UNSUPPORTED`(400)，不产生任何 SHA-256 派生的 tag，`assets.hash_alg` 恒为 `blake3-256-1`
 - [ ] **storageKey 归属（P0-4）**：从分享页签名 URL 抄下他人对象路径，提交给 `assets:batch` → `STORAGE_KEY_FORBIDDEN`(403)；客户端提交任意 storageKey 均被拒（接口不接收该字段）；删除自己素材后他人对象仍可正常下载
 - [ ] **分享条目归属（P0-4）**：owner 把不属于本册的 `assetId` 塞进 `POST /albums/{id}/share-links` → `SHARE_ITEM_NOT_IN_ALBUM`(403)，链接不创建、不产生 `share_link_items` 行
@@ -3249,6 +3273,13 @@ well-time/
 - [ ] **派生物格式（P1-20）**：iOS/Android 各生成 100 张 `preview` 均为 JPEG q≈80；`thumb` 为 WebP（iOS 失败回退 JPEG）；Chrome/Safari/微信 X5 均按 `content_type` 正确渲染
 - [ ] **密码 grant 闭环（P1-15）**：已登录但未持 `X-Album-Grant` 请求开启密码的相册条目 → `ALBUM_PASSWORD_REQUIRED`(401)；grant 过期或跨相册复用 → 401/403；`account/delete` 无"口令 proof"字段
 - [ ] **导出格式（P1-12）**：导出 HEIC / JPEG / MP4 / MOV 各一份，扩展名与 `asset_resources.content_type` 一致，系统可直接识别打开
+
+**v2.2 口径验收（4 处）**
+
+- [ ] **水位列名**：`\d changes` 中无 `xmin` 列、有 `commit_xid xid8`；`SELECT *` 不出现 PG 系统列冲突；并发提交下按 `commit_xid < pg_snapshot_xmin(...)` 拉取不漏事件
+- [ ] **UK 单列**：`\d users` 中只有 `uk_pub`，不存在 `uk_enc_pub`/`uk_sig_pub`；代补信封的 `created_by` 可在成员页审计
+- [ ] **快照不可用**：素材彻底删除后 `share_link_items` 行仍在、`state='unavailable'`、`wrapped_fk IS NULL`、`unavailable_at` 非空，`snapshot_item_count` 不变，分享页该项显示「该内容已不可用」且其余项正常；撤销链接后 items 与 `share_links` 行同时消失
+- [ ] **编码常量**：任取 10 个对象，前 4 字节均为 ASCII `WTCT`；AAD 用 `0x00` 拼接（把 A 链接的 `wrapped_fk` 挪到 B 链接解封失败、返回 `AEAD_MISMATCH`）
 
 **云图库、相册引用、成员与密码（MVP 验收项）**
 

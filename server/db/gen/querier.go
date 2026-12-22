@@ -11,7 +11,11 @@ import (
 )
 
 type Querier interface {
+	AbortUploadSession(ctx context.Context, arg AbortUploadSessionParams) (int64, error)
 	AddLibraryUsage(ctx context.Context, arg AddLibraryUsageParams) (AddLibraryUsageRow, error)
+	// 库内单调游标：素材行 seq 与同步事件共用，读侧按 seq 增量拉取。
+	BumpLibrarySeq(ctx context.Context, id string) (int64, error)
+	CompleteUploadSession(ctx context.Context, arg CompleteUploadSessionParams) (int64, error)
 	ConsumeSMSCode(ctx context.Context, id int64) (int64, error)
 	CountActiveAssets(ctx context.Context, libraryID string) (int64, error)
 	CountActiveDevices(ctx context.Context, userID string) (int64, error)
@@ -34,15 +38,33 @@ type Querier interface {
 	CreateShareLink(ctx context.Context, arg CreateShareLinkParams) (ShareLinks, error)
 	// 故事：相册的下级对象，必须属于一个相册；唯一必填字段 story_date（§7.2、§8.0.2）。
 	CreateStory(ctx context.Context, arg CreateStoryParams) (Stories, error)
+	// 上传主链（§5.1 ④⑤⑥、§5.2 断点续传）。
+	// storage_key 只由服务端写入，任何查询都不接受客户端传入的 key（R33）。
+	CreateUploadSession(ctx context.Context, arg CreateUploadSessionParams) (UploadSessions, error)
 	// 账号：Phase 0 只落契约所需的最小读写（登录/注册细节在 Phase 0-3）。
 	CreateUser(ctx context.Context, arg CreateUserParams) (Users, error)
 	CreateWechatIdentity(ctx context.Context, arg CreateWechatIdentityParams) error
+	DeleteAlbumItemsByAsset(ctx context.Context, assetID string) (int64, error)
+	// 素材彻底删除（§8.10 删除顺序 ⑤）：必须先置分享快照 unavailable，再删对象，最后删行。
+	// 顺序由 internal/purge 保证；这里只提供单表操作，便于在同一个事务里串起来。
+	DeleteAssetFiles(ctx context.Context, assetID string) (int64, error)
+	DeleteAssetResources(ctx context.Context, assetID string) (int64, error)
+	DeleteAssetRow(ctx context.Context, arg DeleteAssetRowParams) (int64, error)
 	DeleteExpiredSMSCodes(ctx context.Context) (int64, error)
+	// 撤销/过期时由应用层在同一事务里先删 items，再删 share_links 行（v2.2：link 侧不再级联）。
+	DeleteShareLinkItems(ctx context.Context, linkID string) (int64, error)
+	DeleteStorageObject(ctx context.Context, storageKey string) (int64, error)
+	DeleteUploadSessionsByAsset(ctx context.Context, assetID string) (int64, error)
+	// Outbox 任务（§7.2 jobs）：verify_asset 校验、purge_asset 彻底删除。
+	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Jobs, error)
+	FinishJob(ctx context.Context, id int64) (int64, error)
 	GetAlbum(ctx context.Context, id string) (Albums, error)
 	GetAlbumMember(ctx context.Context, arg GetAlbumMemberParams) (AlbumMembers, error)
 	GetAsset(ctx context.Context, id string) (Assets, error)
 	GetAssetByDedupeTag(ctx context.Context, arg GetAssetByDedupeTagParams) (Assets, error)
 	GetAssetInLibrary(ctx context.Context, arg GetAssetInLibraryParams) (Assets, error)
+	// 三方校验的第一方：这个 key 是不是"本用户、本素材、已完成"的上传会话产出的
+	GetCompletedSessionByStorageKey(ctx context.Context, arg GetCompletedSessionByStorageKeyParams) (UploadSessions, error)
 	GetDevice(ctx context.Context, id string) (Devices, error)
 	GetDeviceByRefreshHash(ctx context.Context, refreshTokenHash []byte) (Devices, error)
 	GetDeviceForUser(ctx context.Context, arg GetDeviceForUserParams) (Devices, error)
@@ -51,10 +73,17 @@ type Querier interface {
 	//       验证码只存 HMAC(pepper, code)。
 	GetIdentityByPhone(ctx context.Context, phoneHash []byte) (AccountIdentities, error)
 	GetIdentityByWechat(ctx context.Context, arg GetIdentityByWechatParams) (AccountIdentities, error)
+	GetJob(ctx context.Context, id int64) (Jobs, error)
 	GetLibrary(ctx context.Context, id string) (Libraries, error)
 	GetLibraryByUser(ctx context.Context, userID string) (Libraries, error)
+	GetLibraryForUpdate(ctx context.Context, id string) (Libraries, error)
+	// 断点续传：同一素材同一资源同一变体只允许一个未完成会话
+	GetOpenUploadSession(ctx context.Context, arg GetOpenUploadSessionParams) (UploadSessions, error)
 	GetShareLink(ctx context.Context, id string) (ShareLinks, error)
+	GetStorageObject(ctx context.Context, storageKey string) (StorageObjects, error)
 	GetStory(ctx context.Context, id string) (Stories, error)
+	GetUploadSession(ctx context.Context, id string) (UploadSessions, error)
+	GetUploadSessionForUser(ctx context.Context, arg GetUploadSessionForUserParams) (UploadSessions, error)
 	GetUser(ctx context.Context, id string) (Users, error)
 	IncrementSMSCodeAttempts(ctx context.Context, id int64) error
 	InsertAlbumMember(ctx context.Context, arg InsertAlbumMemberParams) error
@@ -62,6 +91,7 @@ type Querier interface {
 	InsertChange(ctx context.Context, arg InsertChangeParams) (InsertChangeRow, error)
 	InsertShareLinkHit(ctx context.Context, arg InsertShareLinkHitParams) error
 	InsertShareLinkItem(ctx context.Context, arg InsertShareLinkItemParams) error
+	InsertTombstone(ctx context.Context, arg InsertTombstoneParams) error
 	LastSMSCodeCreatedAt(ctx context.Context, phoneHash []byte) (pgtype.Timestamptz, error)
 	LatestChangeSeq(ctx context.Context, arg LatestChangeSeqParams) (int64, error)
 	// 取最近一条仍在有效期内、未消费的验证码；调用方负责校验尝试次数。
@@ -75,22 +105,33 @@ type Querier interface {
 	ListAssetResources(ctx context.Context, assetID string) ([]AssetResources, error)
 	// 只返回已提交水位（commit_xid < pg_snapshot_xmin）内的行：避免"未提交的小 seq 先被读到"。
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
+	ListCompletedSessionsByAsset(ctx context.Context, arg ListCompletedSessionsByAssetParams) ([]UploadSessions, error)
 	ListDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
+	ListDuePurgeAssets(ctx context.Context, limit int32) ([]Assets, error)
 	ListIdentitiesByUser(ctx context.Context, userID string) ([]AccountIdentities, error)
 	ListLibraryAssets(ctx context.Context, arg ListLibraryAssetsParams) ([]Assets, error)
 	// 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 	ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error)
+	// 物理对象 key 由 (uid, assetId, role, variant) 决定，按会话反查即可，不依赖字符串拼接。
+	ListStorageObjectsForAsset(ctx context.Context, assetID string) ([]StorageObjects, error)
 	ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbumParams) ([]Stories, error)
+	LockJob(ctx context.Context, arg LockJobParams) (int64, error)
+	MarkAssetTrashed(ctx context.Context, arg MarkAssetTrashedParams) (int64, error)
 	MarkAssetVerified(ctx context.Context, arg MarkAssetVerifiedParams) error
-	// 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+	// 素材彻底删除时调用（worker）：保留快照行、置不可用，同时销毁 wrapped_fk（密钥一并销毁）。
 	MarkShareLinkItemsUnavailableByAsset(ctx context.Context, assetID string) (int64, error)
+	// 取待跑任务：到点的 pending，或锁定已过期的 running。
+	PickJobs(ctx context.Context, limit int32) ([]Jobs, error)
 	RecordShareLinkHit(ctx context.Context, id string) error
+	// 失败重试：3 次以内回到 pending（按指数退避），超过则 failed 并留给告警。
+	RetryJob(ctx context.Context, arg RetryJobParams) (int64, error)
 	RevokeAllDevices(ctx context.Context, userID string) (int64, error)
 	// 吊销时保留 refresh_token_hash：刷新请求才能被识别成"设备已吊销"（DEVICE_REVOKED），
 	// 而不是笼统的 AUTH_INVALID。哈希本身不可反推出令牌。
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) (int64, error)
 	RevokeShareLink(ctx context.Context, id string) (int64, error)
 	SetAssetFavorite(ctx context.Context, arg SetAssetFavoriteParams) (int64, error)
+	SetAssetVerifyState(ctx context.Context, arg SetAssetVerifyStateParams) (int64, error)
 	SoftDeleteStory(ctx context.Context, arg SoftDeleteStoryParams) (int64, error)
 	TouchDevice(ctx context.Context, id string) error
 	TouchIdentity(ctx context.Context, arg TouchIdentityParams) error
@@ -104,6 +145,7 @@ type Querier interface {
 	UpsertAssetFile(ctx context.Context, arg UpsertAssetFileParams) error
 	// 原始资源：Live Photo / RAW+JPEG / 编辑版各自一行，storage_key 由服务端生成（R33）。
 	UpsertAssetResource(ctx context.Context, arg UpsertAssetResourceParams) error
+	UpsertStorageObject(ctx context.Context, arg UpsertStorageObjectParams) error
 }
 
 var _ Querier = (*Queries)(nil)

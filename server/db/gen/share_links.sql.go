@@ -85,6 +85,19 @@ func (q *Queries) CreateShareLink(ctx context.Context, arg CreateShareLinkParams
 	return i, err
 }
 
+const deleteShareLinkItems = `-- name: DeleteShareLinkItems :execrows
+DELETE FROM share_link_items WHERE link_id = $1
+`
+
+// 撤销/过期时由应用层在同一事务里先删 items，再删 share_links 行（v2.2：link 侧不再级联）。
+func (q *Queries) DeleteShareLinkItems(ctx context.Context, linkID string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteShareLinkItems, linkID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getShareLink = `-- name: GetShareLink :one
 SELECT id, album_id, created_by, ck_wrapped_by_pwd, pwd_salt, pwd_kdf, state, snapshot_item_count, snapshot_bytes, expires_at, revoked_at, hit_count, last_hit_at, seq, created_at FROM share_links WHERE id = $1
 `
@@ -186,11 +199,11 @@ func (q *Queries) ListShareLinkItems(ctx context.Context, linkID string) ([]Shar
 
 const markShareLinkItemsUnavailableByAsset = `-- name: MarkShareLinkItemsUnavailableByAsset :execrows
 UPDATE share_link_items
-SET state = 'unavailable', unavailable_at = now()
+SET state = 'unavailable', unavailable_at = now(), wrapped_fk = NULL
 WHERE asset_id = $1 AND state = 'active'
 `
 
-// 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+// 素材彻底删除时调用（worker）：保留快照行、置不可用，同时销毁 wrapped_fk（密钥一并销毁）。
 func (q *Queries) MarkShareLinkItemsUnavailableByAsset(ctx context.Context, assetID string) (int64, error) {
 	result, err := q.db.Exec(ctx, markShareLinkItemsUnavailableByAsset, assetID)
 	if err != nil {

@@ -75,3 +75,10 @@ INSERT INTO asset_files (
 
 -- name: ListAssetFiles :many
 SELECT * FROM asset_files WHERE asset_id = $1 ORDER BY resource_role, variant;
+
+-- name: SetAssetVerifyState :execrows
+UPDATE assets
+SET verify_state = $2,
+    verified_at = CASE WHEN $2 = 'verified' THEN now() ELSE NULL END,
+    updated_at = now()
+WHERE id = $1 AND library_id = $3;

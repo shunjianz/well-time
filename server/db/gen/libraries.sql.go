@@ -35,6 +35,18 @@ func (q *Queries) AddLibraryUsage(ctx context.Context, arg AddLibraryUsageParams
 	return i, err
 }
 
+const bumpLibrarySeq = `-- name: BumpLibrarySeq :one
+UPDATE libraries SET seq = seq + 1 WHERE id = $1 RETURNING seq
+`
+
+// 库内单调游标：素材行 seq 与同步事件共用，读侧按 seq 增量拉取。
+func (q *Queries) BumpLibrarySeq(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRow(ctx, bumpLibrarySeq, id)
+	var seq int64
+	err := row.Scan(&seq)
+	return seq, err
+}
+
 const createLibrary = `-- name: CreateLibrary :one
 
 INSERT INTO libraries (id, user_id, lk_wrapped, alg, key_version, seq)
@@ -105,6 +117,28 @@ SELECT id, user_id, lk_wrapped, alg, key_version, asset_count, used_bytes, state
 
 func (q *Queries) GetLibraryByUser(ctx context.Context, userID string) (Libraries, error) {
 	row := q.db.QueryRow(ctx, getLibraryByUser, userID)
+	var i Libraries
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.LkWrapped,
+		&i.Alg,
+		&i.KeyVersion,
+		&i.AssetCount,
+		&i.UsedBytes,
+		&i.State,
+		&i.Seq,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getLibraryForUpdate = `-- name: GetLibraryForUpdate :one
+SELECT id, user_id, lk_wrapped, alg, key_version, asset_count, used_bytes, state, seq, created_at FROM libraries WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetLibraryForUpdate(ctx context.Context, id string) (Libraries, error) {
+	row := q.db.QueryRow(ctx, getLibraryForUpdate, id)
 	var i Libraries
 	err := row.Scan(
 		&i.ID,

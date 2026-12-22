@@ -28,6 +28,8 @@ import (
 	"github.com/well-time/well-time/server/internal/platform/pg"
 	"github.com/well-time/well-time/server/internal/platform/ratelimit"
 	"github.com/well-time/well-time/server/internal/platform/redisx"
+	"github.com/well-time/well-time/server/internal/platform/storefactory"
+	"github.com/well-time/well-time/server/internal/upload"
 )
 
 func main() {
@@ -129,6 +131,21 @@ func run() error {
 	}
 	keysSvc := keys.NewService(queries)
 
+	// 对象存储：生产走 S3，本地/测试走本地目录（并挂一条临时直传路由）。
+	objectStore, localStore, err := storefactory.Build(cfg, ipPepper)
+	if err != nil {
+		return err
+	}
+	uploadSvc, err := upload.NewService(upload.Deps{
+		Pool: pool, Queries: queries, Store: objectStore, Limiter: limiter,
+	})
+	if err != nil {
+		return err
+	}
+	if localStore != nil {
+		logger.Warn("使用本地对象存储（仅 dev/test）", slog.String("root", cfg.ObjectRoot))
+	}
+
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)
 	r.Use(httpkit.RequestID)
@@ -148,6 +165,10 @@ func run() error {
 	r.Route("/v1", func(r chi.Router) {
 		auth.NewHTTP(authSvc).Routes(r)
 		keys.NewHTTP(keysSvc, authSvc.RequireUser).Routes(r)
+		upload.NewHTTP(uploadSvc, authSvc.RequireUser).Routes(r)
+		if localStore != nil {
+			upload.NewDevObjects(localStore).Routes(r)
+		}
 	})
 
 	srv := &http.Server{
