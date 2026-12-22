@@ -2,8 +2,12 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      # 团队分支（trae/*）也要跑 CI：原生层改动必须在 android/ios 两个 job 上编译验证。
+      - 'trae/**'
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
