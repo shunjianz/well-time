@@ -2,7 +2,7 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sodium_libs/sodium_libs_sumo.dart';
+import 'package:sodium/sodium_sumo.dart';
 import 'package:weiweishiguang/core/albums/password.dart';
 import 'package:weiweishiguang/core/lock/app_lock.dart';
 
@@ -161,13 +161,17 @@ void main() {
       final lock = AppLock(sodium: sodium, guard: guard, store: store);
       await lock.init();
       await lock.setupPin('135790');
-      expect(await store.read(), isNotNull);
+      expect(await store.read(AppLock.anonymousUserId), isNotNull);
 
       await lock.reset();
       expect(lock.isConfigured, isFalse);
       expect(lock.isLocked, isTrue);
       expect(lock.localKey, isNull);
-      expect(await store.read(), isNull, reason: '本地封装必须被清掉');
+      expect(
+        await store.read(AppLock.anonymousUserId),
+        isNull,
+        reason: '本地封装必须被清掉',
+      );
       // 重置后 PIN 无法再解开（封装与硬件句柄都没了）。
       await expectLater(
         lock.unlockWithPin('135790'),
@@ -175,7 +179,32 @@ void main() {
       );
     });
 
-    test('封装绑定账号：换 userId 解不开同一份封装', () async {
+    test('换账号：槽位隔离，AAD 绑 userId', () async {
+      final guard = InsecureMemoryGuard();
+      final store = MemoryAppLockStore();
+      final lock = AppLock(
+        sodium: sodium,
+        guard: guard,
+        store: store,
+        userId: 'user-aaaa',
+      );
+      await lock.init();
+      final ldk = await lock.setupPin('135790');
+
+      // 换账号：槽位隔离，读不到上一个人的锁。
+      await lock.bindUser('user-bbbb');
+      expect(lock.isConfigured, isFalse, reason: '换账号不能复用上一个人的锁');
+      expect(lock.isLocked, isTrue);
+      expect(lock.localKey, isNull);
+
+      // 切回原账号：封装还在，同一 PIN 解回同一把 LDK。
+      await lock.bindUser('user-aaaa');
+      expect(lock.isConfigured, isTrue);
+      expect(lock.isLocked, isTrue);
+      expect(await lock.unlockWithPin('135790'), ldk);
+    });
+
+    test('封装被拷到别的账号槽位：既不认也解不开', () async {
       final guard = InsecureMemoryGuard();
       final store = MemoryAppLockStore();
       final mine = AppLock(
@@ -187,6 +216,11 @@ void main() {
       await mine.init();
       await mine.setupPin('135790');
 
+      // 模拟"把 A 的封装拷进 B 的槽位"（越权拿到本机文件的情形）。
+      final raw = await store.read('user-aaaa');
+      expect(raw, isNotNull);
+      await store.write('user-bbbb', raw!);
+
       final other = AppLock(
         sodium: sodium,
         guard: guard,
@@ -194,10 +228,15 @@ void main() {
         userId: 'user-bbbb',
       );
       await other.init();
+      expect(
+        other.isConfigured,
+        isFalse,
+        reason: '封装里的 userId 与槽位对不上，只能当没设置过',
+      );
+      // 即便硬塞进去，AAD 里绑的 userId 也让它解不开。
       await expectLater(
         other.unlockWithPin('135790'),
         throwsA(isA<AppLockException>()),
-        reason: 'AAD 里绑了 userId，别人的封装拿到手也解不开',
       );
     });
 

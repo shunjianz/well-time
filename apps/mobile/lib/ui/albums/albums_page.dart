@@ -140,7 +140,7 @@ class _AlbumsPageState extends State<AlbumsPage>
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: WtColors.card,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
         border: Border.all(color: WtColors.line2),
       ),
       child: Row(
@@ -151,7 +151,7 @@ class _AlbumsPageState extends State<AlbumsPage>
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: WtColors.sand,
-              borderRadius: BorderRadius.circular(WtRadius.tile),
+              borderRadius: WtRadius.tile,
             ),
             child: const Icon(
               Icons.mail_outline,

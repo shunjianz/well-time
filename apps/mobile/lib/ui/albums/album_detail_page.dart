@@ -597,12 +597,12 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       padding: const EdgeInsets.only(top: 4),
       child: InkWell(
         onTap: _createStory,
-        borderRadius: WtRadius.r3,
+        borderRadius: BorderRadius.circular(WtRadius.r3),
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
           decoration: BoxDecoration(
             color: WtColors.card,
-            borderRadius: WtRadius.r3,
+            borderRadius: BorderRadius.circular(WtRadius.r3),
             border: Border.all(color: WtColors.line),
           ),
           child: Row(
@@ -634,12 +634,12 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       padding: const EdgeInsets.only(bottom: 8),
       child: InkWell(
         onTap: () => _openStory(story),
-        borderRadius: WtRadius.r3,
+        borderRadius: BorderRadius.circular(WtRadius.r3),
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: WtColors.card,
-            borderRadius: WtRadius.r3,
+            borderRadius: BorderRadius.circular(WtRadius.r3),
             border: Border.all(color: WtColors.line),
           ),
           child: Row(
@@ -649,7 +649,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
                 height: 46,
                 decoration: BoxDecoration(
                   color: WtColors.sand2,
-                  borderRadius: WtRadius.r2,
+                  borderRadius: BorderRadius.circular(WtRadius.r2),
                 ),
                 alignment: Alignment.center,
                 child: Text(
@@ -893,14 +893,16 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
   }
 
   Future<void> _restoreAlbum() async {
+    final messenger = ScaffoldMessenger.of(context);
     final ok = await _parent.restore(_album.albumId);
     if (!mounted) return;
     if (ok) {
       await _detail.loadFirst();
+      if (!mounted) return;
     }
-    ScaffoldMessenger.of(
-      context,
-    ).showSnackBar(SnackBar(content: Text(ok ? '已恢复相册' : '恢复失败，请稍后重试')));
+    messenger.showSnackBar(
+      SnackBar(content: Text(ok ? '已恢复相册' : '恢复失败，请稍后重试')),
+    );
   }
 
   Future<void> _purgeAlbum() async {

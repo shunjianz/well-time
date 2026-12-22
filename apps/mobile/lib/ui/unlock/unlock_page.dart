@@ -54,7 +54,7 @@ class _UnlockPageState extends State<UnlockPage> {
       final entropy = await _decodeEntropy(raw);
       final envelope = await widget.keysApi.fetchMe();
       widget.session.unlockWithRecoveryCode(
-        entropy: entropy,
+        entropy: Uint8List.fromList(entropy),
         userId: envelope.userId,
         libraryId: envelope.libraryId,
         mkEnvelope: envelope.mkEnvelopeRecovery,

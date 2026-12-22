@@ -7,7 +7,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sodium_libs/sodium_libs.dart';
+import 'package:sodium/sodium.dart';
 import 'package:weiweishiguang/core/crypto/container.dart';
 import 'package:weiweishiguang/core/crypto/envelope_aad.dart';
 import 'package:weiweishiguang/core/crypto/kdf.dart';

@@ -24,12 +24,12 @@ import 'ui/unlock/unlock_page.dart';
 
 /// 客户端入口（Phase 1-4）：云图库 + 回收站 + 相册 + 成员 + 故事 + 隐私门。
 ///
-/// 启动顺序：`sodiumSumoInit()`（相册信封要 X25519 标量乘，属于 sumo API）→ 建传输与接口
+/// 启动顺序：`SodiumSumoInit.init()`（相册信封要 X25519 标量乘，属于 sumo API）→ 建传输与接口
 /// → 建解锁会话（初始锁定）→ 过应用锁（PIN）→ 进云图库。未解锁时宫格画占位块，
 /// 点任意一张都会引导去「解锁」。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final sodium = await sodiumSumoInit();
+  final sodium = await SodiumSumoInit.init();
   // 全 App 只初始化一次 libsodium，并把实例绑定给纯 Dart 的加解密模块。
   bindSodium(sodium);
   runApp(WeiWeiShiGuangApp(sodium: sodium));

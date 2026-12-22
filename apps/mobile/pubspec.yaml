@@ -15,6 +15,9 @@ dependencies:
   # libsodium 的 Flutter 封装：XChaCha20-Poly1305 / secretstream 的唯一实现来源
   # （§6.3.1、§12.3 R5：只用 libsodium 高层 API，禁止自研密码学）。
   sodium_libs: ^3.4.6
+  # 低层绑定：纯 Dart 单测里用 `SodiumSumoInit.init(loader)` 直接加载本机 libsodium，
+  # 不依赖 Flutter 平台插件（CI 的 `flutter test` 走这条路）。
+  sodium: ^3.4.6
   # BLAKE3-256 明文指纹（§6.3.1：算法固定、不回退，hash_alg = blake3-256-1）；
   # 纯 Dart 实现，指纹只在本机使用，不上传原值（§5.4）。
   blake3_dart: ^1.0.0

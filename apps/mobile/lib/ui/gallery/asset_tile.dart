@@ -71,13 +71,11 @@ class _AssetTileState extends State<AssetTile> {
   void _load() {
     final media = widget.media;
     _generation = media?.generation ?? 0;
-    _thumb = media == null
-        ? null
-        : media.thumbnail(
-            widget.asset,
-            fileKey: widget.fileKey,
-            albumId: widget.albumId,
-          );
+    _thumb = media?.thumbnail(
+      widget.asset,
+      fileKey: widget.fileKey,
+      albumId: widget.albumId,
+    );
   }
 
   @override

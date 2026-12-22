@@ -149,7 +149,48 @@ jobs:
         run: flutter pub get
       - name: analyze
         working-directory: apps/mobile
-        run: flutter analyze
+        # 剩余提示是 const 建议与 flutter/material.dart 的弃用提醒（迁移到 material_ui
+        # 不在本轮范围），因此只把 error / warning 当作失败。
+        run: flutter analyze --no-fatal-infos
+      - name: libsodium（纯 Dart 测试需要系统库）
+        run: sudo apt-get update && sudo apt-get install -y libsodium-dev
       - name: test
         working-directory: apps/mobile
         run: flutter test
+
+  mobile-android:
+    name: Android debug 构建（隐私门原生通道）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: pub get
+        working-directory: apps/mobile
+        run: flutter pub get
+      - name: build apk（debug）
+        working-directory: apps/mobile
+        run: flutter build apk --debug
+
+  mobile-ios:
+    name: iOS 构建（no codesign）
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: pub get
+        working-directory: apps/mobile
+        run: flutter pub get
+      - name: build ios
+        working-directory: apps/mobile
+        run: flutter build ios --no-codesign

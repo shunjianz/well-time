@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sodium_libs/sodium_libs_sumo.dart';
+import 'package:sodium/sodium_sumo.dart';
 import 'package:weiweishiguang/core/albums/album_crypto.dart';
 import 'package:weiweishiguang/core/albums/api.dart';
 import 'package:weiweishiguang/core/albums/controller.dart';

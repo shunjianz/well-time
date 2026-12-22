@@ -335,7 +335,7 @@ class _PinPageState extends State<PinPage> {
                         : Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 5),
                             child: InkWell(
-                              borderRadius: WtRadius.r3,
+                              borderRadius: BorderRadius.circular(WtRadius.r3),
                               onTap: !enabled
                                   ? null
                                   : key == '⌫'
@@ -346,7 +346,7 @@ class _PinPageState extends State<PinPage> {
                                 alignment: Alignment.center,
                                 decoration: BoxDecoration(
                                   color: WtColors.card,
-                                  borderRadius: WtRadius.r3,
+                                  borderRadius: BorderRadius.circular(WtRadius.r3),
                                   border: Border.all(color: WtColors.line),
                                 ),
                                 child: key == '⌫'

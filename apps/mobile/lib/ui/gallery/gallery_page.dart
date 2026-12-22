@@ -4,7 +4,7 @@ import '../../core/albums/controller.dart';
 import '../../core/download/media_service.dart';
 import '../../core/library/api.dart';
 import '../../core/library/controller.dart';
-import '../../core/library/models.dart';
+import '../../core/library/models.dart' hide TrashPage;
 import '../../core/library/window.dart';
 import '../theme.dart';
 import '../albums/album_picker.dart';

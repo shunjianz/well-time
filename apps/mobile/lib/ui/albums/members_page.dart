@@ -128,7 +128,7 @@ class _MembersPageState extends State<MembersPage> {
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: WtColors.card,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
         border: Border.all(color: WtColors.line),
       ),
       child: Row(
@@ -180,7 +180,7 @@ class _MembersPageState extends State<MembersPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: WtColors.sand2,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -226,7 +226,7 @@ class _MembersPageState extends State<MembersPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: WtColors.sand2,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -293,7 +293,7 @@ class _MembersPageState extends State<MembersPage> {
                 alignment: Alignment.center,
                 decoration: BoxDecoration(
                   color: WtColors.sand,
-                  borderRadius: BorderRadius.circular(WtRadius.chip),
+                  borderRadius: WtRadius.chip,
                 ),
                 child: Text(
                   member.isOwner ? '我' : member.userId.substring(0, 1),
@@ -335,7 +335,7 @@ class _MembersPageState extends State<MembersPage> {
                   ),
                   decoration: BoxDecoration(
                     color: WtColors.sand2,
-                    borderRadius: BorderRadius.circular(WtRadius.chip),
+                    borderRadius: WtRadius.chip,
                   ),
                   child: const Text(
                     '等钥匙',
@@ -549,7 +549,7 @@ class _MembersPageState extends State<MembersPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: WtColors.card,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
         border: Border.all(color: WtColors.line),
       ),
       child: const Column(
@@ -573,7 +573,7 @@ class _MembersPageState extends State<MembersPage> {
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         color: WtColors.card,
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
         border: Border.all(color: WtColors.line),
       ),
       child: const Column(
@@ -612,13 +612,14 @@ class _MembersPageState extends State<MembersPage> {
   }
 
   Future<void> _openInvite() async {
+    final messenger = ScaffoldMessenger.of(context);
     final invited = await Navigator.of(context).push<bool>(
       MaterialPageRoute<bool>(builder: (_) => InvitePage(controller: _members)),
     );
     if (invited == true) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('邀请已发出，对方接受后才会出现在成员里')));
+      messenger.showSnackBar(
+        const SnackBar(content: Text('邀请已发出，对方接受后才会出现在成员里')),
+      );
     }
   }
 
@@ -744,7 +745,7 @@ class _InvitePageState extends State<InvitePage> {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: WtColors.sand2,
-                borderRadius: BorderRadius.circular(WtRadius.card),
+                borderRadius: WtRadius.card,
               ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -816,12 +817,12 @@ class _InvitePageState extends State<InvitePage> {
       padding: const EdgeInsets.only(bottom: 8),
       child: InkWell(
         onTap: () => setState(() => _role = role),
-        borderRadius: BorderRadius.circular(WtRadius.card),
+        borderRadius: WtRadius.card,
         child: Container(
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: WtColors.card,
-            borderRadius: BorderRadius.circular(WtRadius.card),
+            borderRadius: WtRadius.card,
             border: Border.all(color: selected ? WtColors.ink2 : WtColors.line),
           ),
           child: Row(

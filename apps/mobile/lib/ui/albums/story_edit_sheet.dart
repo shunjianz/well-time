@@ -109,13 +109,13 @@ class _StoryEditSheetState extends State<_StoryEditSheet> {
           _label('日期'),
           InkWell(
             onTap: _pickDate,
-            borderRadius: WtRadius.r2,
+            borderRadius: BorderRadius.circular(WtRadius.r2),
             child: Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
               decoration: BoxDecoration(
                 color: WtColors.card,
-                borderRadius: WtRadius.r2,
+                borderRadius: BorderRadius.circular(WtRadius.r2),
                 border: Border.all(color: WtColors.line),
               ),
               child: Row(
@@ -139,7 +139,7 @@ class _StoryEditSheetState extends State<_StoryEditSheet> {
           Container(
             decoration: BoxDecoration(
               color: WtColors.card,
-              borderRadius: WtRadius.r2,
+              borderRadius: BorderRadius.circular(WtRadius.r2),
               border: Border.all(color: WtColors.line),
             ),
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -166,7 +166,7 @@ class _StoryEditSheetState extends State<_StoryEditSheet> {
               style: FilledButton.styleFrom(
                 backgroundColor: WtColors.ink,
                 foregroundColor: WtColors.paper,
-                shape: RoundedRectangleBorder(borderRadius: WtRadius.r3),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(WtRadius.r3)),
               ),
               child: Text(
                 isEdit ? '保存' : '建好了',

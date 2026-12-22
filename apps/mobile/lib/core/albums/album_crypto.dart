@@ -20,7 +20,7 @@ import 'dart:convert' show base64, utf8;
 import 'dart:typed_data';
 
 import 'package:sodium_libs/sodium_libs.dart';
-import 'package:sodium_libs/sodium_libs_sumo.dart' show Scalarmult;
+import 'package:sodium_libs/sodium_libs_sumo.dart' show Scalarmult, SodiumSumo;
 
 import '../crypto/envelope_aad.dart';
 import '../crypto/kdf.dart';
@@ -72,7 +72,7 @@ class AlbumCrypto {
     required this.scalarmult,
   });
 
-  final Sodium sodium;
+  final SodiumSumo sodium;
   final UnlockSession session;
 
   /// X25519 标量乘（`crypto_scalarmult`）：ECIES 的唯一来源，不允许自研。
