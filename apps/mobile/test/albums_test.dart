@@ -254,6 +254,117 @@ void main() {
     expect(controller.error, '解锁后才能创建相册');
     expect(api.createCalls, 0);
   });
+
+  // ---- 故事与时间线（Phase 1-3）----
+
+  test('故事标题密文绑定 albumId / storyId / epoch', () {
+    const albumId = 'ALBUMAAAAAAAAAAA';
+    const storyId = 'STORYAAAAAAAAAAA';
+    const other = 'STORYBBBBBBBBBBB';
+    final material = crypto.createAlbumKeys(albumId: albumId, name: '册');
+    final ak = crypto.openAlbumKey(
+      albumId: albumId,
+      epoch: 1,
+      akWrappedBase64: material.akWrapped,
+    );
+
+    final ct = crypto.encryptStoryTitle(
+      albumId: albumId,
+      storyId: storyId,
+      epoch: 1,
+      title: '海边的那个下午',
+      ak: ak,
+    );
+    expect(ct.contains('海边'), isFalse, reason: '标题必须是密文');
+    expect(
+      crypto.decryptStoryTitle(
+        albumId: albumId,
+        storyId: storyId,
+        epoch: 1,
+        titleCtBase64: ct,
+        ak: ak,
+      ),
+      '海边的那个下午',
+    );
+    expect(
+      crypto.decryptStoryTitle(
+        albumId: albumId,
+        storyId: other,
+        epoch: 1,
+        titleCtBase64: ct,
+        ak: ak,
+      ),
+      '',
+      reason: 'AAD 里有 storyId：搬到别的故事必须解不开',
+    );
+    expect(
+      crypto.decryptStoryTitle(
+        albumId: albumId,
+        storyId: storyId,
+        epoch: 2,
+        titleCtBase64: ct,
+        ak: ak,
+      ),
+      '',
+      reason: 'AAD 里有 epoch：换纪元必须解不开',
+    );
+  });
+
+  test('故事没起名时按日期显示，跨年分组用年份', () {
+    const story = AlbumStory(
+      storyId: 'STORYAAAAAAAAAAA',
+      albumId: 'ALBUMAAAAAAAAAAA',
+      storyDate: '2024-06-01',
+      keyEpoch: 1,
+      createdBy: 'U1SERAAAAAAAAAAA',
+      isMine: true,
+      canEdit: true,
+      itemCount: 3,
+    );
+    expect(story.hasTitle, isFalse);
+    expect(story.fallbackTitle, '6月1日');
+    expect(story.yearLabel, '2024');
+  });
+
+  test('时间线：只填日期就能建故事，删故事后列表里就没有了', () async {
+    final api = _FakeAlbumsApi();
+    final controller = AlbumDetailController(
+      api: api,
+      crypto: crypto,
+      albumId: 'ALBUMSEEDAAAAAAA',
+      storyIdFactory: () => 'STORYAAAAAAAAAAA',
+    );
+    await controller.loadTimeline();
+    expect(controller.stories, isEmpty);
+
+    final story = await controller.createStory(storyDate: '2024-06-01');
+    expect(story, isNotNull);
+    expect(story!.titleCt, isEmpty, reason: '不填标题也能建');
+    expect(story.storyDate, '2024-06-01');
+    expect(controller.stories.length, 1);
+    expect(
+      controller.storyTitle(story),
+      '6月1日',
+      reason: '没标题时界面显示日期，不显示空标题',
+    );
+
+    // 三张归入故事：请求里必须带故事 ID
+    expect(
+      await controller.assignItems(story.storyId, <String>[
+        'A1',
+        'A2',
+        'A3',
+      ]),
+      3,
+    );
+    expect(api.lastAssignStoryId, story.storyId);
+    // 移出故事：storyId 传空
+    await controller.assignItems(null, <String>['A1']);
+    expect(api.lastAssignStoryId, isNull);
+
+    expect(await controller.deleteStory(story), 0);
+    expect(controller.stories, isEmpty, reason: '删故事后时间线里不应再有它');
+  });
 }
 
 /// 假相册接口：内存里维护一个相册。
@@ -318,6 +429,8 @@ class _FakeAlbumsApi implements AlbumsApi {
     String? cursor,
     int limit = 60,
     bool groupByDay = true,
+    String scope = 'all',
+    String? storyId,
   }) async => const AlbumItemsPage();
 
   @override
@@ -440,6 +553,97 @@ class _FakeAlbumsApi implements AlbumsApi {
 
   @override
   Future<List<AlbumKeyRequest>> keyRequests(String albumId) async => pending;
+
+  // ---- 故事（Phase 1-3）----
+
+  final List<AlbumStory> storyStore = <AlbumStory>[];
+  int assignCalls = 0;
+  String? lastAssignStoryId;
+  List<String> lastAssignAssetIds = const <String>[];
+
+  @override
+  Future<AlbumStoriesPage> stories(
+    String albumId, {
+    String? cursor,
+    int limit = 20,
+  }) async => AlbumStoriesPage(
+    stories: List<AlbumStory>.unmodifiable(storyStore),
+    totalCount: storyStore.length,
+  );
+
+  @override
+  Future<AlbumStory> createStory(
+    String albumId, {
+    required String storyId,
+    String storyDate = '',
+    String titleCt = '',
+  }) async {
+    final story = AlbumStory(
+      storyId: storyId,
+      albumId: albumId,
+      storyDate: storyDate.isEmpty ? '2026-12-22' : storyDate,
+      keyEpoch: 1,
+      createdBy: 'SELFRRRRRRRRRRRR',
+      isMine: true,
+      canEdit: true,
+      itemCount: 0,
+      titleCt: titleCt,
+    );
+    storyStore.add(story);
+    return story;
+  }
+
+  @override
+  Future<AlbumStoryView> storyDetail(
+    String albumId,
+    String storyId, {
+    String? cursor,
+    int limit = 60,
+  }) async => AlbumStoryView(
+    story: storyStore.firstWhere((s) => s.storyId == storyId),
+  );
+
+  @override
+  Future<AlbumStory> updateStory(
+    String albumId,
+    String storyId, {
+    String storyDate = '',
+    String? titleCt,
+  }) async {
+    final index = storyStore.indexWhere((s) => s.storyId == storyId);
+    final old = storyStore[index];
+    final next = AlbumStory(
+      storyId: old.storyId,
+      albumId: old.albumId,
+      storyDate: storyDate.isEmpty ? old.storyDate : storyDate,
+      keyEpoch: old.keyEpoch,
+      createdBy: old.createdBy,
+      isMine: old.isMine,
+      canEdit: old.canEdit,
+      itemCount: old.itemCount,
+      titleCt: titleCt ?? old.titleCt,
+    );
+    storyStore[index] = next;
+    return next;
+  }
+
+  @override
+  Future<int> deleteStory(String albumId, String storyId) async {
+    storyStore.removeWhere((s) => s.storyId == storyId);
+    return 0;
+  }
+
+  @override
+  Future<int> assignStory(
+    String albumId, {
+    String? storyId,
+    required List<String> assetIds,
+  }) async {
+    assignCalls++;
+    lastAssignStoryId = storyId;
+    lastAssignAssetIds = assetIds;
+    return assetIds.length;
+  }
 }
 
 Future<SodiumSumo> _initSodium() {

@@ -23,6 +23,9 @@ abstract class ApiTransport {
 
   /// PATCH JSON，返回外壳里的 `data`（改权限等局部更新）。
   Future<Object?> patch(String path, {required Object body});
+
+  /// DELETE，返回外壳里的 `data`（删故事等"解散分组"操作）。
+  Future<Object?> delete(String path);
 }
 
 /// 服务端下发的错误（§7.5）：`code` 是稳定机器码，界面按码映射文案。
@@ -82,6 +85,9 @@ class IoApiTransport implements ApiTransport {
   @override
   Future<Object?> patch(String path, {required Object body}) =>
       _send('PATCH', path, body: body);
+
+  @override
+  Future<Object?> delete(String path) => _send('DELETE', path);
 
   Future<Object?> _send(
     String method,
@@ -253,6 +259,7 @@ class LibraryApi implements LibraryReadApi, LibraryTrashApi {
         .map(SignedSlot.fromJson)
         .toList(growable: false);
   }
+
   @override
   Future<TrashPage> fetchTrash({String? cursor, int limit = 60}) async {
     final data = await transport.get(

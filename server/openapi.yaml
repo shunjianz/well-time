@@ -474,13 +474,25 @@ paths:
         schema: { $ref: '#/components/schemas/ResourceId' }
     get:
       summary: 相册内时间线（宫格同源）
-      description: 排序键与云图库一致（拍摄时间倒序 + assetId 倒序）；`groupBy=day` 时带整天口径的日分桶。
+      description: |
+        排序键与云图库一致（拍摄时间倒序 + assetId 倒序）；`groupBy=day` 时带整天口径的日分桶。
+
+        `scope` 决定取哪一段：`all`（整册，默认）/ `loose`（散片区，`storyId` 为空）/
+        `story`（某个故事，必须带 `storyId`）。三个范围各自翻页、各有自己的总分张数，
+        游标格式一致但互不通用。
       parameters:
         - $ref: '#/components/parameters/Cursor'
         - $ref: '#/components/parameters/Limit'
         - name: groupBy
           in: query
           schema: { type: string, enum: [day] }
+        - name: scope
+          in: query
+          schema: { type: string, enum: [all, loose, story], default: all }
+        - name: storyId
+          in: query
+          description: 仅 `scope=story` 时必填。
+          schema: { $ref: '#/components/schemas/ResourceId' }
       responses:
         '200':
           description: 一页条目
@@ -569,6 +581,176 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/items:story:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 条目归入 / 移出故事（storyId 为空即回散片）
+      description: |
+        只改 `album_items.story_id`：照片、对象与配额都不动。
+        owner 可移动本册任意条目；upload 成员只能移动自己加进来的条目（可以放进别人建的故事）；
+        view 成员 403。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assetIds]
+              properties:
+                storyId:
+                  description: 为空表示移出故事（回到散片区）。
+                  allOf: [{ $ref: '#/components/schemas/ResourceId' }]
+                assetIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { $ref: '#/components/schemas/ResourceId' }
+      responses:
+        '200':
+          description: 移动结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      moved: { type: integer }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/stories:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 故事时间线（20 个/页，story_date DESC）
+      description: 只返回我能看见的故事（`story.key_epoch >= 我的 joined_epoch`）。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        '200':
+          description: 一页故事
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/StoriesPage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      summary: 新建故事（只收日期 + 可选标题）
+      description: |
+        没有地点、结束时间与封面上传（§8.0.2）。`storyDate` 为空时按服务端当天落库；
+        标题用相册当前 `AK` 加密，`keyEpoch` 记当前纪元。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [storyId]
+              properties:
+                storyId: { $ref: '#/components/schemas/ResourceId' }
+                storyDate: { type: string, example: '2024-06-01' }
+                titleCt: { type: string, format: byte }
+      responses:
+        '200':
+          description: 故事
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Story' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/stories/{sid}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+      - name: sid
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 故事详情（60 张/页，独立游标）
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 60 }
+      responses:
+        '200':
+          description: 故事 + 一页条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/StoryView' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    patch:
+      summary: 改故事（日期 / 标题；不传 titleCt 表示不改，空串表示清空）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                storyDate: { type: string, example: '2024-06-02' }
+                titleCt: { type: string, format: byte, nullable: true }
+      responses:
+        '200':
+          description: 故事
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Story' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+    delete:
+      summary: 删故事（只解散分组，条目回散片；照片与配额不动）
+      responses:
+        '200':
+          description: 解散结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      deleted: { type: boolean }
+                      detached: { type: integer, description: 回到散片区的条目数 }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /albums/{id}/trash:
     parameters:
       - name: id
@@ -1658,6 +1840,51 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/AssetFile'
+    Story:
+      type: object
+      description: |
+        故事：相册时间线的一层分组（§8.0.2）。只有日期与可选标题——
+        没有地点、结束时间，也没有"上传封面"（封面取最近归入的一张）。
+      required: [storyId, albumId, storyDate, keyEpoch, createdBy, isMine, canEdit, itemCount]
+      properties:
+        storyId: { $ref: '#/components/schemas/ResourceId' }
+        albumId: { $ref: '#/components/schemas/ResourceId' }
+        storyDate:
+          type: string
+          description: 日期串（YYYY-MM-DD）；为空时按服务端当天落库。
+          example: '2024-06-01'
+        titleCt:
+          type: string
+          format: byte
+          description: 标题密文；为空表示没起名，客户端直接按 storyDate 渲染。
+        keyEpoch: { type: integer }
+        createdBy: { $ref: '#/components/schemas/ResourceId' }
+        isMine: { type: boolean }
+        canEdit:
+          type: boolean
+          description: owner 恒 true；upload 只在本人创建时为 true；view 恒 false。
+        itemCount: { type: integer, format: int64 }
+        coverAssetId: { $ref: '#/components/schemas/ResourceId' }
+        createdAt: { $ref: '#/components/schemas/Timestamp' }
+        updatedAt: { $ref: '#/components/schemas/Timestamp' }
+    StoriesPage:
+      type: object
+      required: [stories, totalCount, hasMore]
+      properties:
+        stories:
+          type: array
+          items: { $ref: '#/components/schemas/Story' }
+        totalCount: { type: integer, format: int64 }
+        nextCursor: { type: string }
+        hasMore: { type: boolean }
+    StoryView:
+      type: object
+      required: [story, items]
+      properties:
+        story: { $ref: '#/components/schemas/Story' }
+        items:
+          allOf: [{ $ref: '#/components/schemas/AlbumItemsPage' }]
+          description: 该故事的条目页（60 张/页，游标与散片区独立）。
     Album:
       type: object
       description: 相册（叙事容器）。不持有素材所有权，只通过 album_items 引用（§8.0）。
@@ -1762,39 +1989,6 @@ components:
           type: string
           enum: [active, removed]
         addedAt:
-          $ref: '#/components/schemas/Timestamp'
-    Story:
-      type: object
-      description: 故事（相册的下级对象、时间线的单位）。唯一必填字段是 storyDate。
-      required: [storyId, albumId, storyDate, keyEpoch, createdBy, state]
-      properties:
-        storyId:
-          $ref: '#/components/schemas/ResourceId'
-        albumId:
-          $ref: '#/components/schemas/ResourceId'
-        storyDate:
-          type: string
-          format: date
-        titleCt:
-          oneOf:
-            - type: string
-              format: byte
-            - type: 'null'
-          description: 标题可选；为空时客户端按 storyDate 渲染。
-        keyEpoch:
-          type: integer
-          description: 加密所用的 AK epoch；读取时按客户端已持有的信封过滤（P1-6）。
-        noteCt:
-          oneOf:
-            - type: string
-              format: byte
-            - type: 'null'
-        createdBy:
-          $ref: '#/components/schemas/ResourceId'
-        state:
-          type: string
-          enum: [active, removed]
-        updatedAt:
           $ref: '#/components/schemas/Timestamp'
     ShareLink:
       type: object

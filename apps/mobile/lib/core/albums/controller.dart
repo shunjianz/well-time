@@ -332,12 +332,16 @@ class AlbumDetailController {
     required this.crypto,
     required this.albumId,
     this.pageSize = 60,
+    this.storyIdFactory,
   });
 
   final AlbumsApi api;
   final AlbumCrypto crypto;
   final String albumId;
   final int pageSize;
+
+  /// 客户端生成 storyId（§7.1）；没注入时（只读页面）建故事按钮直接置灰。
+  final String Function()? storyIdFactory;
 
   Album? _album;
   AlbumItemsPage _page = const AlbumItemsPage();
@@ -502,6 +506,298 @@ class AlbumDetailController {
       _error = describe(e);
       _notify();
       return false;
+    }
+  }
+
+  // ---- 故事与时间线（§8.0.2）----
+
+  List<AlbumStory> _stories = const <AlbumStory>[];
+  String? _storiesCursor;
+  bool _storiesHasMore = false;
+  bool _storiesLoading = false;
+  bool _storiesLoadingMore = false;
+  String? _storiesError;
+
+  AlbumItemsPage _loose = const AlbumItemsPage();
+  bool _looseLoadingMore = false;
+
+  /// 故事时间线（20 个/页，story_date DESC）。
+  List<AlbumStory> get stories => _stories;
+  bool get storiesHasMore => _storiesHasMore;
+  bool get storiesLoading => _storiesLoading;
+  bool get storiesLoadingMore => _storiesLoadingMore;
+  String? get storiesError => _storiesError;
+
+  /// 散片区（与故事详情各自独立游标）。
+  AlbumItemsPage get loose => _loose;
+  bool get looseLoadingMore => _looseLoadingMore;
+
+  /// 时间线首屏：故事 + 散片区。
+  Future<void> loadTimeline() async {
+    if (_storiesLoading) return;
+    _storiesLoading = true;
+    _storiesError = null;
+    _notify();
+    try {
+      if (_album == null) {
+        _album = await api.detail(albumId);
+        _name = _decryptName(_album!);
+        await _loadEnvelopes();
+      }
+      final results = await Future.wait<Object>(<Future<Object>>[
+        api.stories(albumId),
+        api.items(albumId, scope: 'loose', groupByDay: false),
+      ]);
+      final page = results[0] as AlbumStoriesPage;
+      _stories = page.stories;
+      _storiesCursor = page.nextCursor;
+      _storiesHasMore = page.hasMore;
+      _loose = results[1] as AlbumItemsPage;
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+    } finally {
+      _storiesLoading = false;
+      _notify();
+    }
+  }
+
+  /// 故事翻页。
+  Future<void> loadMoreStories() async {
+    if (_storiesLoading || _storiesLoadingMore || !_storiesHasMore) return;
+    final cursor = _storiesCursor;
+    if (cursor == null || cursor.isEmpty) return;
+    _storiesLoadingMore = true;
+    _notify();
+    try {
+      final page = await api.stories(albumId, cursor: cursor);
+      final seen = _stories.map((s) => s.storyId).toSet();
+      _stories = List<AlbumStory>.unmodifiable(<AlbumStory>[
+        ..._stories,
+        ...page.stories.where((s) => seen.add(s.storyId)),
+      ]);
+      _storiesCursor = page.nextCursor;
+      _storiesHasMore = page.hasMore;
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+    } finally {
+      _storiesLoadingMore = false;
+      _notify();
+    }
+  }
+
+  /// 散片区翻页。
+  Future<void> loadMoreLoose() async {
+    if (_looseLoadingMore || !_loose.hasMore) return;
+    final cursor = _loose.nextCursor;
+    if (cursor == null || cursor.isEmpty) return;
+    _looseLoadingMore = true;
+    _notify();
+    try {
+      final next = await api.items(
+        albumId,
+        cursor: cursor,
+        scope: 'loose',
+        groupByDay: false,
+      );
+      final seen = _loose.items.map((e) => e.assetId).toSet();
+      _loose = AlbumItemsPage(
+        items: List<AlbumEntry>.unmodifiable(<AlbumEntry>[
+          ..._loose.items,
+          ...next.items.where((e) => seen.add(e.assetId)),
+        ]),
+        totalCount: next.totalCount,
+        nextCursor: next.nextCursor,
+        hasMore: next.hasMore,
+      );
+    } on ApiException catch (e) {
+      _error = describe(e);
+    } finally {
+      _looseLoadingMore = false;
+      _notify();
+    }
+  }
+
+  /// 故事标题：用该故事自己的 epoch 的 AK 解；解不开就退回日期。
+  String storyTitle(AlbumStory story) {
+    if (!story.hasTitle) return story.fallbackTitle;
+    final wrappedAk = _envelopes[story.keyEpoch];
+    if (wrappedAk == null || wrappedAk.isEmpty) return story.fallbackTitle;
+    try {
+      final ak = crypto.akOf(
+        albumId: albumId,
+        epoch: story.keyEpoch,
+        akWrappedBase64: wrappedAk,
+      );
+      final title = crypto.decryptStoryTitle(
+        albumId: albumId,
+        storyId: story.storyId,
+        epoch: story.keyEpoch,
+        titleCtBase64: story.titleCt,
+        ak: ak,
+      );
+      return title.isEmpty ? story.fallbackTitle : title;
+    } catch (_) {
+      return story.fallbackTitle;
+    }
+  }
+
+  /// 新建故事：只收日期 + 可选标题（没标题也能建）。
+  Future<AlbumStory?> createStory({String? title, String? storyDate}) async {
+    final album = _album;
+    if (album == null) return null;
+    if (album.role != 'owner' && album.role != 'upload') {
+      _storiesError = '只有创建者与可上传成员能建故事';
+      _notify();
+      return null;
+    }
+    final factory = storyIdFactory;
+    if (factory == null) {
+      _storiesError = '这个页面不能新建故事';
+      _notify();
+      return null;
+    }
+    final wrapped = album.akWrapped;
+    final storyId = factory();
+    var titleCt = '';
+    if (title != null && title.trim().isNotEmpty) {
+      if (wrapped == null || wrapped.isEmpty) {
+        _storiesError = '解锁后才能给故事起名';
+        _notify();
+        return null;
+      }
+      try {
+        final ak = crypto.openAlbumKey(
+          albumId: albumId,
+          epoch: album.keyEpoch,
+          akWrappedBase64: wrapped,
+        );
+        titleCt = crypto.encryptStoryTitle(
+          albumId: albumId,
+          storyId: storyId,
+          epoch: album.keyEpoch,
+          title: title.trim(),
+          ak: ak,
+        );
+      } on LockedException {
+        _storiesError = '解锁后才能给故事起名';
+        _notify();
+        return null;
+      } on DecryptException catch (e) {
+        _storiesError = e.message;
+        _notify();
+        return null;
+      }
+    }
+    try {
+      final story = await api.createStory(
+        albumId,
+        storyId: storyId,
+        storyDate: storyDate ?? '',
+        titleCt: titleCt,
+      );
+      _stories = List<AlbumStory>.unmodifiable(
+        <AlbumStory>[story, ..._stories]
+          ..sort((a, b) => b.storyDate.compareTo(a.storyDate)),
+      );
+      _notify();
+      return story;
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+      _notify();
+      return null;
+    }
+  }
+
+  /// 改故事（日期 / 标题）；`title` 传空串表示清空。
+  Future<AlbumStory?> updateStory(
+    AlbumStory story, {
+    String? title,
+    String? storyDate,
+  }) async {
+    String? titleCt;
+    if (title != null) {
+      final trimmed = title.trim();
+      if (trimmed.isEmpty) {
+        titleCt = '';
+      } else {
+        final wrappedAk = _envelopes[story.keyEpoch];
+        if (wrappedAk == null || wrappedAk.isEmpty) {
+          _storiesError = '你的钥匙还没到，暂时改不了标题';
+          _notify();
+          return null;
+        }
+        try {
+          final ak = crypto.akOf(
+            albumId: albumId,
+            epoch: story.keyEpoch,
+            akWrappedBase64: wrappedAk,
+          );
+          titleCt = crypto.encryptStoryTitle(
+            albumId: albumId,
+            storyId: story.storyId,
+            epoch: story.keyEpoch,
+            title: trimmed,
+            ak: ak,
+          );
+        } on LockedException {
+          _storiesError = '解锁后才能改标题';
+          _notify();
+          return null;
+        } on DecryptException catch (e) {
+          _storiesError = e.message;
+          _notify();
+          return null;
+        }
+      }
+    }
+    try {
+      final updated = await api.updateStory(
+        albumId,
+        story.storyId,
+        storyDate: storyDate ?? '',
+        titleCt: titleCt,
+      );
+      _stories = List<AlbumStory>.unmodifiable(
+        _stories.map((s) => s.storyId == updated.storyId ? updated : s),
+      );
+      _notify();
+      return updated;
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+      _notify();
+      return null;
+    }
+  }
+
+  /// 删故事：条目回散片（照片与配额不动），本地把它的条目并回散片区。
+  Future<int?> deleteStory(AlbumStory story) async {
+    try {
+      final detached = await api.deleteStory(albumId, story.storyId);
+      _stories = List<AlbumStory>.unmodifiable(
+        _stories.where((s) => s.storyId != story.storyId),
+      );
+      _notify();
+      return detached;
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+      _notify();
+      return null;
+    }
+  }
+
+  /// 把条目归入 / 移出故事（storyId 为空即回散片）。
+  Future<int> assignItems(String? storyId, List<String> assetIds) async {
+    if (assetIds.isEmpty) return 0;
+    try {
+      return await api.assignStory(
+        albumId,
+        storyId: storyId,
+        assetIds: assetIds,
+      );
+    } on ApiException catch (e) {
+      _storiesError = describe(e);
+      _notify();
+      return 0;
     }
   }
 
@@ -872,6 +1168,190 @@ class AlbumMembersController {
       );
     } catch (_) {
       return '';
+    }
+  }
+
+  void _notify() {
+    for (final listener in List<void Function()>.of(_listeners)) {
+      listener();
+    }
+  }
+}
+
+/// 故事详情的控制器：故事卡 + 60 张/页的条目（游标与散片区独立）。
+///
+/// 和 [AlbumDetailController] 分开是因为它与"整册时间线"是两条独立的翻页链路：
+/// 从故事里退出来时，整册的游标不应当被故事内的滚动影响。
+class AlbumStoryController {
+  AlbumStoryController({
+    required this.api,
+    required this.crypto,
+    required this.albumId,
+    required this.storyId,
+    this.pageSize = 60,
+    this.initialStory,
+  });
+
+  final AlbumsApi api;
+  final AlbumCrypto crypto;
+  final String albumId;
+  final String storyId;
+  final int pageSize;
+
+  /// 从时间线点进来时先拿到的故事卡（首屏不用等接口就能画标题）。
+  final AlbumStory? initialStory;
+
+  AlbumStory? _story;
+  AlbumItemsPage _page = const AlbumItemsPage();
+  bool _loading = false;
+  bool _loadingMore = false;
+  String? _error;
+  final Map<int, String> _envelopes = <int, String>{};
+
+  final List<void Function()> _listeners = <void Function()>[];
+
+  void addListener(void Function() listener) => _listeners.add(listener);
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  AlbumStory? get story => _story ?? initialStory;
+  List<AlbumEntry> get items => _page.items;
+  int get totalCount => _page.totalCount;
+  bool get hasMore => _page.hasMore;
+  bool get isLoading => _loading;
+  bool get isLoadingMore => _loadingMore;
+  String? get error => _error;
+  bool get isEmpty => _page.items.isEmpty && !_loading;
+
+  /// 展示用标题：没起名时就是日期（`6月1日`）。
+  String get title {
+    final story = this.story;
+    if (story == null) return '';
+    if (!story.hasTitle) return story.fallbackTitle;
+    final wrappedAk = _envelopes[story.keyEpoch];
+    if (wrappedAk == null || wrappedAk.isEmpty) return story.fallbackTitle;
+    try {
+      final ak = crypto.akOf(
+        albumId: albumId,
+        epoch: story.keyEpoch,
+        akWrappedBase64: wrappedAk,
+      );
+      final out = crypto.decryptStoryTitle(
+        albumId: albumId,
+        storyId: story.storyId,
+        epoch: story.keyEpoch,
+        titleCtBase64: story.titleCt,
+        ak: ak,
+      );
+      return out.isEmpty ? story.fallbackTitle : out;
+    } catch (_) {
+      return story.fallbackTitle;
+    }
+  }
+
+  /// 首屏：故事卡 + 第一页条目 + 我的信封。
+  Future<void> loadFirst() async {
+    if (_loading) return;
+    _loading = true;
+    _error = null;
+    _notify();
+    try {
+      final results = await Future.wait<Object>(<Future<Object>>[
+        api.storyDetail(albumId, storyId, limit: pageSize),
+        api.keys(albumId),
+      ]);
+      final view = results[0] as AlbumStoryView;
+      final keys = results[1] as List<AlbumKeyEnvelope>;
+      _story = view.story;
+      _page = view.items;
+      _envelopes
+        ..clear()
+        ..addEntries(keys.map((k) => MapEntry(k.epoch, k.wrappedAk)));
+    } on ApiException catch (e) {
+      _error = describe(e);
+    } finally {
+      _loading = false;
+      _notify();
+    }
+  }
+
+  /// 上拉分页（60 张/页）。
+  Future<void> loadMore() async {
+    if (_loading || _loadingMore || !_page.hasMore) return;
+    final cursor = _page.nextCursor;
+    if (cursor == null || cursor.isEmpty) return;
+    _loadingMore = true;
+    _notify();
+    try {
+      final next = await api.storyDetail(
+        albumId,
+        storyId,
+        cursor: cursor,
+        limit: pageSize,
+      );
+      final seen = _page.items.map((e) => e.assetId).toSet();
+      _page = AlbumItemsPage(
+        items: List<AlbumEntry>.unmodifiable(<AlbumEntry>[
+          ..._page.items,
+          ...next.items.items.where((e) => seen.add(e.assetId)),
+        ]),
+        groups: _page.groups,
+        totalCount: next.items.totalCount,
+        nextCursor: next.items.nextCursor,
+        hasMore: next.items.hasMore,
+      );
+    } on ApiException catch (e) {
+      _error = describe(e);
+    } finally {
+      _loadingMore = false;
+      _notify();
+    }
+  }
+
+  /// 用该故事自己的 epoch 的 AK 加密新标题；拿不到钥匙返回 null（不改标题）。
+  String? encryptTitle(String title) {
+    final story = this.story;
+    if (story == null) return null;
+    final wrappedAk = _envelopes[story.keyEpoch];
+    if (wrappedAk == null || wrappedAk.isEmpty) return null;
+    try {
+      final ak = crypto.akOf(
+        albumId: albumId,
+        epoch: story.keyEpoch,
+        akWrappedBase64: wrappedAk,
+      );
+      return crypto.encryptStoryTitle(
+        albumId: albumId,
+        storyId: story.storyId,
+        epoch: story.keyEpoch,
+        title: title,
+        ak: ak,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 条目自己的 `FK`：用该条目的 epoch 的信封解 `wrappedFk`。
+  Uint8List? fkOf(AlbumEntry entry) {
+    final wrappedAk = _envelopes[entry.keyEpoch];
+    if (wrappedAk == null || wrappedAk.isEmpty || entry.wrappedFk.isEmpty) {
+      return null;
+    }
+    try {
+      final ak = crypto.akOf(
+        albumId: albumId,
+        epoch: entry.keyEpoch,
+        akWrappedBase64: wrappedAk,
+      );
+      return crypto.unwrapFk(
+        albumId: albumId,
+        assetId: entry.assetId,
+        epoch: entry.keyEpoch,
+        wrappedFkBase64: entry.wrappedFk,
+        ak: ak,
+      );
+    } catch (_) {
+      return null;
     }
   }
 

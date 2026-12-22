@@ -24,12 +24,14 @@ abstract class AlbumsApi {
   /// 详情（含本人 AK 信封）。
   Future<Album> detail(String albumId);
 
-  /// 相册内时间线。
+  /// 相册内时间线（`scope=all|loose|story`；`story` 时必须带 storyId）。
   Future<AlbumItemsPage> items(
     String albumId, {
     String? cursor,
     int limit,
     bool groupByDay,
+    String scope,
+    String? storyId,
   });
 
   /// 加入相册（每条要带 wrappedFk）。
@@ -81,6 +83,45 @@ abstract class AlbumsApi {
 
   /// 待补信封的待办。
   Future<List<AlbumKeyRequest>> keyRequests(String albumId);
+
+  // ---- 故事与时间线（§8.0.2）----
+
+  /// 故事时间线（20 个/页，story_date DESC）。
+  Future<AlbumStoriesPage> stories(String albumId, {String? cursor, int limit});
+
+  /// 新建故事：只传日期（空即今天）+ 可选标题。
+  Future<AlbumStory> createStory(
+    String albumId, {
+    required String storyId,
+    String storyDate,
+    String titleCt,
+  });
+
+  /// 故事详情（60 张/页，独立游标）。
+  Future<AlbumStoryView> storyDetail(
+    String albumId,
+    String storyId, {
+    String? cursor,
+    int limit,
+  });
+
+  /// 改故事：`titleCt` 传 null 表示不改，传空串表示清空标题。
+  Future<AlbumStory> updateStory(
+    String albumId,
+    String storyId, {
+    String storyDate,
+    String? titleCt,
+  });
+
+  /// 删故事（只解散分组，条目回散片），返回回散片的条目数。
+  Future<int> deleteStory(String albumId, String storyId);
+
+  /// 条目归入 / 移出故事（storyId 为空即回散片）。
+  Future<int> assignStory(
+    String albumId, {
+    String? storyId,
+    required List<String> assetIds,
+  });
 }
 
 /// HTTP 实现。
@@ -134,16 +175,110 @@ class HttpAlbumsApi implements AlbumsApi {
     String? cursor,
     int limit = 60,
     bool groupByDay = true,
+    String scope = 'all',
+    String? storyId,
   }) async {
     final data = await transport.get(
       'albums/$albumId/items',
       query: <String, String>{
         'limit': '$limit',
         if (groupByDay) 'groupBy': 'day',
+        if (scope != 'all') 'scope': scope,
+        if (storyId != null && storyId.isNotEmpty) 'storyId': storyId,
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
     );
     return AlbumItemsPage.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumStoriesPage> stories(
+    String albumId, {
+    String? cursor,
+    int limit = 20,
+  }) async {
+    final data = await transport.get(
+      'albums/$albumId/stories',
+      query: <String, String>{
+        'limit': '$limit',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    return AlbumStoriesPage.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumStory> createStory(
+    String albumId, {
+    required String storyId,
+    String storyDate = '',
+    String titleCt = '',
+  }) async {
+    final data = await transport.post(
+      'albums/$albumId/stories',
+      body: <String, Object?>{
+        'storyId': storyId,
+        'storyDate': storyDate,
+        'titleCt': titleCt,
+      },
+    );
+    return AlbumStory.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumStoryView> storyDetail(
+    String albumId,
+    String storyId, {
+    String? cursor,
+    int limit = 60,
+  }) async {
+    final data = await transport.get(
+      'albums/$albumId/stories/$storyId',
+      query: <String, String>{
+        'limit': '$limit',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    return AlbumStoryView.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumStory> updateStory(
+    String albumId,
+    String storyId, {
+    String storyDate = '',
+    String? titleCt,
+  }) async {
+    final data = await transport.patch(
+      'albums/$albumId/stories/$storyId',
+      body: <String, Object?>{
+        if (storyDate.isNotEmpty) 'storyDate': storyDate,
+        if (titleCt != null) 'titleCt': titleCt,
+      },
+    );
+    return AlbumStory.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<int> deleteStory(String albumId, String storyId) async {
+    final data = await transport.delete('albums/$albumId/stories/$storyId');
+    final detached = _asMap(data)['detached'];
+    return detached is int ? detached : 0;
+  }
+
+  @override
+  Future<int> assignStory(
+    String albumId, {
+    String? storyId,
+    required List<String> assetIds,
+  }) async {
+    if (assetIds.isEmpty) throw ArgumentError('assetIds 不能为空');
+    final data = await transport.post(
+      'albums/$albumId/items:story',
+      body: <String, Object?>{'storyId': storyId ?? '', 'assetIds': assetIds},
+    );
+    final moved = _asMap(data)['moved'];
+    return moved is int ? moved : 0;
   }
 
   @override

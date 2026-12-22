@@ -6,7 +6,9 @@ import '../../core/download/media_service.dart';
 import '../../core/library/models.dart';
 import '../gallery/asset_tile.dart';
 import '../theme.dart';
+import 'album_story_page.dart';
 import 'members_page.dart';
+import 'story_edit_sheet.dart';
 
 /// 相册内时间线（UI v1.6 第 06 屏）：按天分组的宫格。
 ///
@@ -33,12 +35,16 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     api: widget.controller.api,
     crypto: widget.controller.crypto,
     albumId: widget.album.albumId,
+    storyIdFactory: widget.controller.albumIdFactory,
   );
   final ScrollController _scroll = ScrollController();
 
   /// 多选（移出相册）。
   bool _selecting = false;
   final Set<String> _selected = <String>{};
+
+  /// 视图：时间线（故事 + 散片）或宫格（整册）。
+  bool _timeline = true;
 
   AlbumsController get _parent => widget.controller;
 
@@ -47,7 +53,10 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     super.initState();
     _detail.addListener(_onChanged);
     _scroll.addListener(_onScroll);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _detail.loadFirst());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _detail.loadFirst();
+      _detail.loadTimeline();
+    });
   }
 
   @override
@@ -64,7 +73,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
   void _onScroll() {
     if (!_scroll.hasClients) return;
     final position = _scroll.position;
-    if (position.pixels >= position.maxScrollExtent - 400) {
+    if (position.pixels < position.maxScrollExtent - 400) return;
+    if (_timeline) {
+      _detail.loadMoreStories();
+      _detail.loadMoreLoose();
+    } else {
       _detail.loadMore();
     }
   }
@@ -92,6 +105,15 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         actions: <Widget>[
+          if (!_album.isTrashed)
+            IconButton(
+              tooltip: _timeline ? '切换到宫格' : '切换到时间线',
+              onPressed: () => setState(() => _timeline = !_timeline),
+              icon: Icon(
+                _timeline ? Icons.grid_view_outlined : Icons.timeline,
+                size: 20,
+              ),
+            ),
           if (!_album.isTrashed)
             IconButton(
               tooltip: '成员与权限',
@@ -123,7 +145,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         child: Column(
           children: <Widget>[
             _header(),
-            Expanded(child: _buildBody()),
+            Expanded(
+              child: _album.isTrashed || !_timeline
+                  ? _buildBody()
+                  : _timelineBody(),
+            ),
             if (_selecting) _selectionBar(),
           ],
         ),
@@ -156,9 +182,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
               ),
             ),
           ),
-          if (_album.isOwner && !_album.isTrashed)
+          if (_album.role != 'view' && !_album.isTrashed)
             TextButton(
-              onPressed: _detail.isEmpty ? null : _toggleSelecting,
+              onPressed: (_detail.isEmpty && _detail.loose.items.isEmpty)
+                  ? null
+                  : _toggleSelecting,
               style: TextButton.styleFrom(
                 foregroundColor: WtColors.ink,
                 minimumSize: const Size(44, 30),
@@ -246,7 +274,8 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
             });
           },
           onLongPress: () {
-            if (!_album.isOwner || _album.isTrashed) return;
+            // view 成员只读：没有编辑入口；upload 成员可以整理自己的照片。
+            if (_album.role == 'view' || _album.isTrashed) return;
             setState(() {
               _selecting = true;
               _selected.add(entry.assetId);
@@ -268,6 +297,400 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     );
   }
 
+  /// 时间线视图：故事卡（按年份分组）+ 散片区（独立游标）。
+  Widget _timelineBody() {
+    final stories = _detail.stories;
+    final loose = _detail.loose;
+    if (_detail.storiesLoading && stories.isEmpty && loose.items.isEmpty) {
+      return const Center(
+        child: CircularProgressIndicator(color: WtColors.ink),
+      );
+    }
+    if (_detail.storiesError != null &&
+        stories.isEmpty &&
+        loose.items.isEmpty) {
+      return Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            Text(
+              _detail.storiesError!,
+              style: const TextStyle(fontSize: 12.5, color: WtColors.clay),
+            ),
+            const SizedBox(height: 10),
+            TextButton(
+              onPressed: _detail.loadTimeline,
+              style: TextButton.styleFrom(foregroundColor: WtColors.ink),
+              child: const Text('重试'),
+            ),
+          ],
+        ),
+      );
+    }
+
+    final canWrite = _album.role != 'view';
+    final children = <Widget>[];
+    if (canWrite) {
+      children.add(_newStoryCard());
+    }
+    if (stories.isEmpty) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.fromLTRB(2, 6, 2, 10),
+          child: Text(
+            '还没有故事。故事只是一个日期分组，不会搬动任何照片。',
+            style: TextStyle(fontSize: 11.5, color: WtColors.ink3),
+          ),
+        ),
+      );
+    }
+    String? year;
+    for (final story in stories) {
+      if (story.yearLabel != year) {
+        year = story.yearLabel;
+        children.add(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(2, 14, 2, 8),
+            child: Text(
+              '$year 年',
+              style: const TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: WtColors.ink2,
+              ),
+            ),
+          ),
+        );
+      }
+      children.add(_storyCard(story));
+    }
+    if (_detail.storiesHasMore) {
+      children.add(
+        Center(
+          child: TextButton(
+            onPressed: _detail.loadMoreStories,
+            style: TextButton.styleFrom(foregroundColor: WtColors.ink3),
+            child: Text(
+              _detail.storiesLoadingMore ? '加载中…' : '看更早的故事',
+              style: const TextStyle(fontSize: 12.5),
+            ),
+          ),
+        ),
+      );
+    }
+
+    children.add(
+      Padding(
+        padding: const EdgeInsets.fromLTRB(2, 20, 2, 8),
+        child: Row(
+          children: <Widget>[
+            const Text(
+              '散片',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: WtColors.ink2,
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(
+              loose.items.isEmpty
+                  ? '没有未归入故事的照片'
+                  : '${loose.totalCount} 张还没归入故事',
+              style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (loose.items.isNotEmpty) {
+      children.add(
+        GridView.builder(
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          padding: EdgeInsets.zero,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+            crossAxisCount: 3,
+            crossAxisSpacing: 6,
+            mainAxisSpacing: 6,
+          ),
+          itemCount: loose.items.length,
+          itemBuilder: (context, index) {
+            final entry = loose.items[index];
+            return AssetTile(
+              key: ValueKey<String>(entry.assetId),
+              asset: _asAsset(entry),
+              media: widget.media,
+              fileKey: _detail.fkOf(entry),
+              selectionMode: _selecting,
+              selected: _selected.contains(entry.assetId),
+              onTap: () {
+                if (!_selecting) return;
+                setState(() {
+                  if (!_selected.remove(entry.assetId)) {
+                    _selected.add(entry.assetId);
+                  }
+                });
+              },
+              onLongPress: () {
+                if (!canWrite) return;
+                setState(() {
+                  _selecting = true;
+                  _selected.add(entry.assetId);
+                });
+              },
+            );
+          },
+        ),
+      );
+    }
+    if (_detail.looseLoadingMore) {
+      children.add(
+        const Padding(
+          padding: EdgeInsets.symmetric(vertical: 12),
+          child: Center(
+            child: SizedBox(
+              width: 18,
+              height: 18,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: WtColors.ink3,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+    return ListView(
+      controller: _scroll,
+      padding: const EdgeInsets.fromLTRB(WtSpace.page, 0, WtSpace.page, 28),
+      children: children,
+    );
+  }
+
+  /// "新建故事"入口：只有两个字段，没有地点/结束时间/封面上传。
+  Widget _newStoryCard() {
+    return Padding(
+      padding: const EdgeInsets.only(top: 4),
+      child: InkWell(
+        onTap: _createStory,
+        borderRadius: WtRadius.r3,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+          decoration: BoxDecoration(
+            color: WtColors.card,
+            borderRadius: WtRadius.r3,
+            border: Border.all(color: WtColors.line),
+          ),
+          child: Row(
+            children: <Widget>[
+              const Icon(Icons.add, size: 18, color: WtColors.ink2),
+              const SizedBox(width: 8),
+              const Text(
+                '新建故事',
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: WtColors.ink,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                '只需要一个日期',
+                style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _storyCard(AlbumStory story) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: InkWell(
+        onTap: () => _openStory(story),
+        borderRadius: WtRadius.r3,
+        child: Container(
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: WtColors.card,
+            borderRadius: WtRadius.r3,
+            border: Border.all(color: WtColors.line),
+          ),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 46,
+                height: 46,
+                decoration: BoxDecoration(
+                  color: WtColors.sand2,
+                  borderRadius: WtRadius.r2,
+                ),
+                alignment: Alignment.center,
+                child: Text(
+                  '${story.itemCount}',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: WtColors.ink2,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      _detail.storyTitle(story),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: WtColors.ink,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '${story.storyDate} · ${story.itemCount} 张',
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: WtColors.ink3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, size: 18, color: WtColors.ink3),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _createStory() async {
+    final draft = await showStoryEditSheet(context);
+    if (draft == null || !mounted) return;
+    final story = await _detail.createStory(
+      title: draft.title,
+      storyDate: draft.storyDate,
+    );
+    if (!mounted) return;
+    _toast(
+      story == null
+          ? (_detail.storiesError ?? '建故事失败，请稍后重试')
+          : '故事建好了，长按照片选「归入故事」就能放进来',
+    );
+  }
+
+  Future<void> _openStory(AlbumStory story) async {
+    final detached = await Navigator.of(context).push<int>(
+      MaterialPageRoute<int>(
+        builder: (_) => AlbumStoryPage(
+          api: _parent.api,
+          crypto: _parent.crypto,
+          albumId: _album.albumId,
+          story: story,
+          media: widget.media,
+        ),
+      ),
+    );
+    if (!mounted) return;
+    await _detail.loadTimeline();
+    await _detail.loadFirst();
+    if (detached != null && detached > 0) {
+      _toast('故事已删除，$detached 张照片回到散片区');
+    }
+  }
+
+  /// 归入 / 移出故事：手上有故事就选一个，没有就提示先建。
+  Future<void> _assignSelectedToStory() async {
+    final ids = _selected.toList(growable: false);
+    if (ids.isEmpty) return;
+    final stories = _detail.stories;
+    final choice = await showModalBottomSheet<Object>(
+      context: context,
+      backgroundColor: WtColors.paper,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(WtSpace.page, 16, WtSpace.page, 6),
+              child: Text(
+                '归入故事',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: WtColors.ink,
+                ),
+              ),
+            ),
+            if (stories.isEmpty)
+              const Padding(
+                padding: EdgeInsets.fromLTRB(WtSpace.page, 6, WtSpace.page, 12),
+                child: Text(
+                  '这个相册还没有故事，先建一个再归入',
+                  style: TextStyle(fontSize: 12.5, color: WtColors.ink3),
+                ),
+              ),
+            for (final story in stories)
+              ListTile(
+                title: Text(
+                  _detail.storyTitle(story),
+                  style: const TextStyle(fontSize: 14, color: WtColors.ink),
+                ),
+                subtitle: Text(
+                  '${story.storyDate} · ${story.itemCount} 张',
+                  style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+                ),
+                onTap: () => Navigator.of(sheetContext).pop(story),
+              ),
+            const Divider(height: 1, color: WtColors.line),
+            ListTile(
+              title: const Text(
+                '移出故事（回到散片区）',
+                style: TextStyle(fontSize: 13.5, color: WtColors.ink2),
+              ),
+              onTap: () => Navigator.of(sheetContext).pop('__none__'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final storyId = choice is AlbumStory ? choice.storyId : '';
+    final moved = await _detail.assignItems(storyId, ids);
+    if (!mounted) return;
+    if (moved == 0 && _detail.storiesError != null) {
+      _toast(_detail.storiesError!);
+      return;
+    }
+    setState(() {
+      _selected.clear();
+      _selecting = false;
+    });
+    await _detail.loadTimeline();
+    await _detail.loadFirst();
+    _toast(storyId.isEmpty ? '已移回散片区' : '已归入故事');
+  }
+
+  void _toast(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message, style: const TextStyle(fontSize: 12.5))),
+    );
+  }
+
   Widget _selectionBar() {
     return Container(
       padding: const EdgeInsets.fromLTRB(WtSpace.page, 10, WtSpace.page, 10),
@@ -279,10 +702,16 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         children: <Widget>[
           Expanded(
             child: Text(
-              '已选 ${_selected.length} 张 · 只移出相册，照片还在云图库',
+              '已选 ${_selected.length} 张 · 只改归组关系，照片还在云图库',
               style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
             ),
           ),
+          TextButton(
+            onPressed: _selected.isEmpty ? null : _assignSelectedToStory,
+            style: TextButton.styleFrom(foregroundColor: WtColors.ink2),
+            child: const Text('归入故事', style: TextStyle(fontSize: 13)),
+          ),
+          const SizedBox(width: 6),
           FilledButton(
             onPressed: _selected.isEmpty ? null : _removeSelected,
             style: FilledButton.styleFrom(
@@ -318,6 +747,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         content: Text(removed > 0 ? '已移出 $removed 张（照片仍在云图库）' : '移出失败，请稍后重试'),
       ),
     );
+    await _detail.loadTimeline();
     await _parent.load();
   }
 

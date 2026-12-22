@@ -509,7 +509,51 @@ class _FakeAlbumsApi implements AlbumsApi {
     String? cursor,
     int limit = 60,
     bool groupByDay = true,
+    String scope = 'all',
+    String? storyId,
   }) async => const AlbumItemsPage();
+
+  // 故事不在本文件覆盖范围内：给最小实现，保持接口可编译。
+  @override
+  Future<AlbumStoriesPage> stories(
+    String albumId, {
+    String? cursor,
+    int limit = 20,
+  }) async => const AlbumStoriesPage();
+
+  @override
+  Future<AlbumStory> createStory(
+    String albumId, {
+    required String storyId,
+    String storyDate = '',
+    String titleCt = '',
+  }) async => throw UnimplementedError('本用例不建故事');
+
+  @override
+  Future<AlbumStoryView> storyDetail(
+    String albumId,
+    String storyId, {
+    String? cursor,
+    int limit = 60,
+  }) async => throw UnimplementedError('本用例不看故事');
+
+  @override
+  Future<AlbumStory> updateStory(
+    String albumId,
+    String storyId, {
+    String storyDate = '',
+    String? titleCt,
+  }) async => throw UnimplementedError('本用例不改故事');
+
+  @override
+  Future<int> deleteStory(String albumId, String storyId) async => 0;
+
+  @override
+  Future<int> assignStory(
+    String albumId, {
+    String? storyId,
+    required List<String> assetIds,
+  }) async => assetIds.length;
 
   @override
   Future<int> addItems(String albumId, List<AlbumItemRequest> items) async =>

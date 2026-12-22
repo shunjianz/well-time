@@ -49,7 +49,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (album_id, asset_id) DO UPDATE SET
     wrapped_fk = EXCLUDED.wrapped_fk,
     key_epoch = EXCLUDED.key_epoch,
-    story_id = EXCLUDED.story_id,
+    -- 重复加入不把已归好的故事冲掉：只有显式给了 story_id 才改归属（§8.0.2）。
+    story_id = COALESCE(EXCLUDED.story_id, album_items.story_id),
     seq = EXCLUDED.seq,
     state = 'active',
     removed_at = NULL,
@@ -194,11 +195,30 @@ WHERE i.album_id = sqlc.arg(album_id)
   AND i.state = 'active'
   AND i.key_epoch >= m.joined_epoch
   AND (
+    sqlc.arg(scope)::text = 'all'
+    OR (sqlc.arg(scope)::text = 'loose' AND i.story_id IS NULL)
+    OR (sqlc.arg(scope)::text = 'story' AND i.story_id = sqlc.narg(story_id)::char(16))
+  )
+  AND (
     sqlc.narg(before_at)::timestamptz IS NULL
     OR (COALESCE(a.taken_at, a.created_at), a.id) < (sqlc.narg(before_at)::timestamptz, sqlc.narg(before_id)::char(16))
   )
 ORDER BY sort_at DESC, i.asset_id DESC
 LIMIT sqlc.arg(row_limit);
+
+-- name: CountAlbumItemsScoped :one
+-- 时间线上的总张数：散片区与故事详情各有自己的口径（都受 from_join 过滤）。
+SELECT count(*)::bigint AS count
+FROM album_items i
+JOIN album_members m ON m.album_id = i.album_id AND m.user_id = sqlc.arg(user_id) AND m.state = 'active'
+WHERE i.album_id = sqlc.arg(album_id)
+  AND i.state = 'active'
+  AND i.key_epoch >= m.joined_epoch
+  AND (
+    sqlc.arg(scope)::text = 'all'
+    OR (sqlc.arg(scope)::text = 'loose' AND i.story_id IS NULL)
+    OR (sqlc.arg(scope)::text = 'story' AND i.story_id = sqlc.narg(story_id)::char(16))
+  );
 
 -- name: ListAlbumKeyEnvelopesForUserByAlbums :many
 -- 列表页一次取回多册的信封（避免每册一次往返）；调用方取每册最大 epoch。

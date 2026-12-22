@@ -46,6 +46,12 @@ class EnvelopeAad {
   static Uint8List albumItem(String albumId, String assetId, int epoch) =>
       _build('item', [albumId, assetId, epoch.toString()]);
 
+  /// 故事标题密文：`story-title\0albumId\0storyId\0epoch`
+  ///
+  /// 与相册名分开：标题不能被搬到另一个故事里用，也不能换 epoch 复用。
+  static Uint8List storyTitle(String albumId, String storyId, int epoch) =>
+      _build('story-title', [albumId, storyId, '$epoch']);
+
   /// `link\x00<linkId>\x00<assetId>\x00<variant>`
   static Uint8List shareLinkItem(String linkId, String assetId, String variant) =>
       _build('link', [linkId, assetId, variant]);

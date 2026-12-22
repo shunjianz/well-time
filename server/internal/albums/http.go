@@ -46,6 +46,13 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Post("/albums/{id}/rekey", h.rekey)
 	r.With(h.guard).Get("/albums/{id}/keys", h.keys)
 	r.With(h.guard).Get("/albums/{id}/key-requests", h.keyRequests)
+	// 故事与时间线（§8.0.2）：故事只是分组，删故事不删照片。
+	r.With(h.guard).Get("/albums/{id}/stories", h.stories)
+	r.With(h.guard).Post("/albums/{id}/stories", h.createStory)
+	r.With(h.guard).Get("/albums/{id}/stories/{sid}", h.storyDetail)
+	r.With(h.guard).Patch("/albums/{id}/stories/{sid}", h.updateStory)
+	r.With(h.guard).Delete("/albums/{id}/stories/{sid}", h.deleteStory)
+	r.With(h.guard).Post("/albums/{id}/items:story", h.assignStory)
 }
 
 func (h *HTTP) create(w http.ResponseWriter, r *http.Request) {
@@ -129,13 +136,138 @@ func (h *HTTP) items(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	page, err := h.svc.Items(r.Context(), p.UserID, chi.URLParam(r, "id"),
-		strings.TrimSpace(q.Get("cursor")), limit, strings.TrimSpace(q.Get("groupBy")))
+	scope := strings.TrimSpace(q.Get("scope"))
+	storyID := strings.TrimSpace(q.Get("storyId"))
+	if scope == "" {
+		scope = "all"
+	}
+	page, err := h.svc.ItemsScoped(r.Context(), p.UserID, chi.URLParam(r, "id"),
+		strings.TrimSpace(q.Get("cursor")), limit, strings.TrimSpace(q.Get("groupBy")), scope, storyID)
 	if err != nil {
 		httpkit.WriteError(w, r, err)
 		return
 	}
 	httpkit.WriteData(w, http.StatusOK, page)
+}
+
+// ---- 故事与时间线（§8.0.2） ----
+
+func (h *HTTP) stories(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	limit, err := queryLimit(r, StoriesPerPage)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	page, err := h.svc.ListStories(r.Context(), p.UserID, chi.URLParam(r, "id"),
+		strings.TrimSpace(r.URL.Query().Get("cursor")), limit)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, page)
+}
+
+func (h *HTTP) createStory(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in StoryInput
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.CreateStory(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) storyDetail(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	limit, err := queryLimit(r, StoryItemsPerPage)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.StoryDetail(r.Context(), p.UserID, chi.URLParam(r, "id"),
+		chi.URLParam(r, "sid"), strings.TrimSpace(r.URL.Query().Get("cursor")), limit)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) updateStory(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in StoryUpdate
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.UpdateStory(r.Context(), p.UserID, chi.URLParam(r, "id"), chi.URLParam(r, "sid"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) deleteStory(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	detached, err := h.svc.DeleteStory(r.Context(), p.UserID, chi.URLParam(r, "id"), chi.URLParam(r, "sid"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"detached": detached, "deleted": true})
+}
+
+func (h *HTTP) assignStory(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in StoryAssign
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	moved, err := h.svc.AssignStory(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"moved": moved})
+}
+
+// queryLimit 解析 `limit`：缺省取 def，非正整数一律 412。
+func queryLimit(r *http.Request, def int) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
+	if raw == "" {
+		return def, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n <= 0 {
+		return 0, httpkit.NewError(contract.CodePreconditionFailed, errors.New("limit 必须是正整数"))
+	}
+	return n, nil
 }
 
 func (h *HTTP) addItems(w http.ResponseWriter, r *http.Request) {

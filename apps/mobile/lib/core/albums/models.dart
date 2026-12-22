@@ -354,6 +354,129 @@ class AlbumRekeyResult {
   }
 }
 
+/// 一个故事（相册时间线的分组，§8.0.2）。
+///
+/// 只有日期与可选标题：没有地点、没有结束时间、没有"上传封面"
+/// （封面永远是最近归入的一张，由服务端给）。
+class AlbumStory {
+  const AlbumStory({
+    required this.storyId,
+    required this.albumId,
+    required this.storyDate,
+    required this.keyEpoch,
+    required this.createdBy,
+    required this.isMine,
+    required this.canEdit,
+    required this.itemCount,
+    this.titleCt = '',
+    this.coverAssetId,
+    this.createdAt,
+    this.updatedAt,
+  });
+
+  final String storyId;
+  final String albumId;
+
+  /// `YYYY-MM-DD`。
+  final String storyDate;
+
+  /// 加密标题所用的 AK epoch（老故事在换代后仍用旧 epoch 解）。
+  final int keyEpoch;
+  final String createdBy;
+  final bool isMine;
+
+  /// 服务端算好的可编辑性：owner 恒真；upload 仅本人创建；view 恒假。
+  final bool canEdit;
+  final int itemCount;
+
+  /// 标题密文；为空表示"没起名"，界面按日期显示。
+  final String titleCt;
+  final String? coverAssetId;
+  final String? createdAt;
+  final String? updatedAt;
+
+  bool get hasTitle => titleCt.isNotEmpty;
+
+  /// 跨年分组用：`2024`。
+  String get yearLabel =>
+      storyDate.length >= 4 ? storyDate.substring(0, 4) : storyDate;
+
+  /// 没起名时的标题：`6月1日`（同年）或 `2024年6月1日`（跨年）。
+  String get fallbackTitle {
+    final parts = storyDate.split('-');
+    if (parts.length != 3) return storyDate;
+    final month = int.tryParse(parts[1]) ?? 0;
+    final day = int.tryParse(parts[2]) ?? 0;
+    if (month == 0 || day == 0) return storyDate;
+    return '$month月$day日';
+  }
+
+  factory AlbumStory.fromJson(Map<String, Object?> json) => AlbumStory(
+    storyId: _str(json, 'storyId'),
+    albumId: _str(json, 'albumId'),
+    storyDate: _str(json, 'storyDate', fallback: '1970-01-01'),
+    keyEpoch: _int(json, 'keyEpoch') ?? 1,
+    createdBy: _str(json, 'createdBy'),
+    isMine: json['isMine'] == true,
+    canEdit: json['canEdit'] == true,
+    itemCount: _int(json, 'itemCount') ?? 0,
+    titleCt: _strOrNull(json, 'titleCt') ?? '',
+    coverAssetId: _strOrNull(json, 'coverAssetId'),
+    createdAt: _strOrNull(json, 'createdAt'),
+    updatedAt: _strOrNull(json, 'updatedAt'),
+  );
+}
+
+/// 故事时间线的一页（20 个/页）。
+class AlbumStoriesPage {
+  const AlbumStoriesPage({
+    this.stories = const <AlbumStory>[],
+    this.totalCount = 0,
+    this.nextCursor,
+    this.hasMore = false,
+  });
+
+  final List<AlbumStory> stories;
+  final int totalCount;
+  final String? nextCursor;
+  final bool hasMore;
+
+  factory AlbumStoriesPage.fromJson(Map<String, Object?> json) =>
+      AlbumStoriesPage(
+        stories: (json['stories'] as List<dynamic>? ?? const <dynamic>[])
+            .whereType<Map<String, Object?>>()
+            .map(AlbumStory.fromJson)
+            .toList(growable: false),
+        totalCount: _int(json, 'totalCount') ?? 0,
+        nextCursor: _strOrNull(json, 'nextCursor'),
+        hasMore: json['hasMore'] == true,
+      );
+}
+
+/// 故事详情：故事卡 + 该故事的条目页（60 张/页，游标与散片区独立）。
+class AlbumStoryView {
+  const AlbumStoryView({
+    required this.story,
+    this.items = const AlbumItemsPage(),
+  });
+
+  final AlbumStory story;
+  final AlbumItemsPage items;
+
+  factory AlbumStoryView.fromJson(Map<String, Object?> json) {
+    final story = json['story'];
+    final items = json['items'];
+    return AlbumStoryView(
+      story: story is Map<String, Object?>
+          ? AlbumStory.fromJson(story)
+          : AlbumStory.fromJson(json),
+      items: items is Map<String, Object?>
+          ? AlbumItemsPage.fromJson(items)
+          : const AlbumItemsPage(),
+    );
+  }
+}
+
 String _str(Map<String, Object?> json, String key, {String fallback = ''}) {
   final value = json[key];
   if (value is String && value.isNotEmpty) return value;

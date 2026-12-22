@@ -520,8 +520,27 @@ func (s *Service) RemoveItems(ctx context.Context, userID, albumID string, asset
 
 // Items 拉相册内时间线（`groupBy=day` 时带日分桶）。
 func (s *Service) Items(ctx context.Context, userID, albumID, cursor string, limit int, groupBy string) (ItemsPage, error) {
+	return s.ItemsScoped(ctx, userID, albumID, cursor, limit, groupBy, "all", "")
+}
+
+// ItemsScoped 是按范围取条目：`all`（整册）/ `loose`（散片区）/ `story`（某个故事）。
+//
+// 三个范围各自翻页、各有自己的总张数；散片区与故事详情用的是同一个排序键
+// （拍摄时间倒序），因此游标格式一致但互不通用。
+func (s *Service) ItemsScoped(ctx context.Context, userID, albumID, cursor string, limit int, groupBy, scope, storyID string) (ItemsPage, error) {
 	if groupBy != "" && groupBy != "day" {
 		return ItemsPage{}, badRequest(fmt.Sprintf("groupBy 只支持 day，实际 %q", groupBy))
+	}
+	switch scope {
+	case "":
+		scope = "all"
+	case "all", "loose":
+	case "story":
+		if !contract.ValidID(storyID) {
+			return ItemsPage{}, badRequest("scope=story 时必须带合法 storyId")
+		}
+	default:
+		return ItemsPage{}, badRequest(fmt.Sprintf("scope 只支持 all / loose / story，实际 %q", scope))
 	}
 	if limit <= 0 {
 		limit = DefaultPageSize
@@ -544,7 +563,9 @@ func (s *Service) Items(ctx context.Context, userID, albumID, cursor string, lim
 		beforeID = pgtype.Text{String: id, Valid: true}
 	}
 	rows, err := s.q.ListAlbumItemsWithAssets(ctx, dbgen.ListAlbumItemsWithAssetsParams{
-		UserID: userID, AlbumID: albumID, RowLimit: int32(limit + 1), BeforeAt: beforeAt, BeforeID: beforeID,
+		UserID: userID, AlbumID: albumID, Scope: scope,
+		StoryID:  pgtype.Text{String: storyID, Valid: scope == "story"},
+		RowLimit: int32(limit + 1), BeforeAt: beforeAt, BeforeID: beforeID,
 	})
 	if err != nil {
 		return ItemsPage{}, httpkit.NewError(contract.CodeInternal, err)
@@ -587,7 +608,19 @@ func (s *Service) Items(ctx context.Context, userID, albumID, cursor string, lim
 			page.Groups = append(page.Groups, DayGroup{Day: item.TakenDay, Count: r.DayCount})
 		}
 	}
-	page.TotalCount = album.ItemCount
+	// 总张数按范围各算一次：整册用相册台账（免一次聚合），散片与故事另查。
+	if scope == "all" {
+		page.TotalCount = album.ItemCount
+	} else {
+		total, err := s.q.CountAlbumItemsScoped(ctx, dbgen.CountAlbumItemsScopedParams{
+			UserID: userID, AlbumID: albumID, Scope: scope,
+			StoryID: pgtype.Text{String: storyID, Valid: scope == "story"},
+		})
+		if err != nil {
+			return ItemsPage{}, httpkit.NewError(contract.CodeInternal, err)
+		}
+		page.TotalCount = total
+	}
 	if hasMore && len(rows) > 0 {
 		last := rows[len(rows)-1]
 		page.NextCursor = encodeCursor(last.SortAt.Time, last.AssetID)

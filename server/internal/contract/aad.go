@@ -63,3 +63,11 @@ func AADAlbumItem(albumID, assetID string, epoch int) []byte {
 func AADShareLinkItem(linkID, assetID, variant string) []byte {
 	return buildAAD("link", linkID, assetID, variant)
 }
+
+// AADStoryTitle 用于 `stories.title_ct`：`story-title\x00<albumId>\x00<storyId>\x00<epoch>`。
+//
+// 服务端只存密文，不参与标题加解密；这里保留是为了让客户端与服务端各一份的 AAD
+// 口径始终对得上（标题不能被搬到别的故事里用，也不能换 epoch 复用）。
+func AADStoryTitle(albumID, storyID string, epoch int) []byte {
+	return buildAAD("story-title", albumID, storyID, strconv.Itoa(epoch))
+}

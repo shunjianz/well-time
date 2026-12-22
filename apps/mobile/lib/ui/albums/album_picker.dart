@@ -72,7 +72,11 @@ class _AlbumPickerSheetState extends State<_AlbumPickerSheet> {
             const SizedBox(height: 4),
             const Text(
               '相册只是归组：之后从相册里移出，照片仍然在云图库。',
-              style: TextStyle(fontSize: 11.5, color: WtColors.ink3, height: 1.6),
+              style: TextStyle(
+                fontSize: 11.5,
+                color: WtColors.ink3,
+                height: 1.6,
+              ),
             ),
             const SizedBox(height: 12),
             if (controller.isLoading && controller.created.isEmpty)
@@ -101,7 +105,9 @@ class _AlbumPickerSheetState extends State<_AlbumPickerSheet> {
                     const SizedBox(height: 8),
                     TextButton(
                       onPressed: () => Navigator.of(context).pop(),
-                      style: TextButton.styleFrom(foregroundColor: WtColors.ink),
+                      style: TextButton.styleFrom(
+                        foregroundColor: WtColors.ink,
+                      ),
                       child: const Text('去「相册」新建'),
                     ),
                   ],
@@ -127,11 +133,17 @@ class _AlbumPickerSheetState extends State<_AlbumPickerSheet> {
                       ),
                       title: Text(
                         name.isEmpty ? '已加密的相册' : name,
-                        style: const TextStyle(fontSize: 14, color: WtColors.ink),
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: WtColors.ink,
+                        ),
                       ),
                       subtitle: Text(
                         '${album.itemCount} 张',
-                        style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: WtColors.ink3,
+                        ),
                       ),
                       onTap: controller.isBusy
                           ? null

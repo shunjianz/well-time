@@ -42,6 +42,11 @@ func TestAAD_Encoding(t *testing.T) {
 			got:  AADShareLinkItem("7T3ZP8VA9H4M2KXQ", "9H4M2KXQ7T3ZP8VA", VariantPreview),
 			want: []byte("link\x007T3ZP8VA9H4M2KXQ\x009H4M2KXQ7T3ZP8VA\x00preview"),
 		},
+		{
+			name: "story 标题",
+			got:  AADStoryTitle("M2KXQ7T3ZP8VA9H4", "0KXQ7T3ZP8VA9H4M", 3),
+			want: []byte("story-title\x00M2KXQ7T3ZP8VA9H4\x000KXQ7T3ZP8VA9H4M\x003"),
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -60,6 +65,7 @@ func TestAAD_DomainSeparated(t *testing.T) {
 		AADAlbumKey("a", 1, "u"),
 		AADAlbumItem("a", "s", 1),
 		AADShareLinkItem("k", "s", VariantThumb),
+		AADStoryTitle("a", "s", 1),
 	}
 	for i := range base {
 		for j := range base {
@@ -74,6 +80,9 @@ func TestAAD_DomainSeparated(t *testing.T) {
 	}
 	if bytes.Equal(AADShareLinkItem("k", "s", VariantThumb), AADShareLinkItem("k", "s", VariantPreview)) {
 		t.Fatal("variant 变化必须改变 AAD")
+	}
+	if bytes.Equal(AADStoryTitle("a", "s", 1), AADStoryTitle("a", "t", 1)) {
+		t.Fatal("storyId 变化必须改变 AAD")
 	}
 	if bytes.Equal(AADAlbumKey("a", 1, "u"), AADAlbumKey("a", 1, "v")) {
 		t.Fatal("userId 变化必须改变 AAD")

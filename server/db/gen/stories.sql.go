@@ -11,6 +11,27 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countStoriesForAlbum = `-- name: CountStoriesForAlbum :one
+SELECT count(*)::bigint AS count
+FROM stories s
+JOIN album_members m ON m.album_id = s.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE s.album_id = $2
+  AND s.state = 'active'
+  AND s.key_epoch >= m.joined_epoch
+`
+
+type CountStoriesForAlbumParams struct {
+	UserID  string
+	AlbumID string
+}
+
+func (q *Queries) CountStoriesForAlbum(ctx context.Context, arg CountStoriesForAlbumParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countStoriesForAlbum, arg.UserID, arg.AlbumID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createStory = `-- name: CreateStory :one
 
 INSERT INTO stories (id, album_id, story_date, title_ct, key_epoch, note_ct, created_by, seq)
@@ -30,6 +51,9 @@ type CreateStoryParams struct {
 }
 
 // 故事：相册的下级对象，必须属于一个相册；唯一必填字段 story_date（§7.2、§8.0.2）。
+//
+// 读口径与条目一致：只写 key_epoch，读取时按"我持有的信封"过滤（`key_epoch >= joined_epoch`），
+// 因此 `from_join` 成员看不到加入前的故事，轮换后旧故事也不需要重封标题。
 func (q *Queries) CreateStory(ctx context.Context, arg CreateStoryParams) (Stories, error) {
 	row := q.db.QueryRow(ctx, createStory,
 		arg.ID,
@@ -58,6 +82,26 @@ func (q *Queries) CreateStory(ctx context.Context, arg CreateStoryParams) (Stori
 	return i, err
 }
 
+const detachStoryItems = `-- name: DetachStoryItems :execrows
+UPDATE album_items
+SET story_id = NULL, seq = seq + 1
+WHERE album_id = $1 AND story_id = $2 AND state = 'active'
+`
+
+type DetachStoryItemsParams struct {
+	AlbumID string
+	StoryID pgtype.Text
+}
+
+// 删故事只解散分组：条目回到散片区（story_id 置空），照片、对象与配额一概不动。
+func (q *Queries) DetachStoryItems(ctx context.Context, arg DetachStoryItemsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, detachStoryItems, arg.AlbumID, arg.StoryID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getStory = `-- name: GetStory :one
 SELECT id, album_id, story_date, title_ct, key_epoch, note_ct, created_by, state, seq, created_at, updated_at FROM stories WHERE id = $1 AND state = 'active'
 `
@@ -81,27 +125,157 @@ func (q *Queries) GetStory(ctx context.Context, id string) (Stories, error) {
 	return i, err
 }
 
-const listStoriesByAlbum = `-- name: ListStoriesByAlbum :many
-SELECT id, album_id, story_date, title_ct, key_epoch, note_ct, created_by, state, seq, created_at, updated_at FROM stories
-WHERE album_id = $1 AND state = 'active'
-ORDER BY story_date DESC, id DESC
-LIMIT $2
+const getStoryForMember = `-- name: GetStoryForMember :one
+SELECT s.id, s.album_id, s.story_date, s.title_ct, s.key_epoch, s.note_ct, s.created_by, s.state, s.seq, s.created_at, s.updated_at, m.joined_epoch AS member_joined_epoch, m.role AS member_role
+FROM stories s
+JOIN albums a ON a.id = s.album_id AND a.state = 'active'
+JOIN album_members m ON m.album_id = s.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE s.id = $2
+  AND s.album_id = $3
+  AND s.state = 'active'
+  AND s.key_epoch >= m.joined_epoch
 `
 
-type ListStoriesByAlbumParams struct {
+type GetStoryForMemberParams struct {
+	UserID  string
+	ID      string
 	AlbumID string
-	Limit   int32
 }
 
-func (q *Queries) ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbumParams) ([]Stories, error) {
-	rows, err := q.db.Query(ctx, listStoriesByAlbum, arg.AlbumID, arg.Limit)
+type GetStoryForMemberRow struct {
+	ID                string
+	AlbumID           string
+	StoryDate         pgtype.Date
+	TitleCt           []byte
+	KeyEpoch          int32
+	NoteCt            []byte
+	CreatedBy         string
+	State             string
+	Seq               int64
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	MemberJoinedEpoch int32
+	MemberRole        string
+}
+
+// 单册详情：必须是我能看见的故事（在册 + 该故事的 epoch 我有信封）。
+func (q *Queries) GetStoryForMember(ctx context.Context, arg GetStoryForMemberParams) (GetStoryForMemberRow, error) {
+	row := q.db.QueryRow(ctx, getStoryForMember, arg.UserID, arg.ID, arg.AlbumID)
+	var i GetStoryForMemberRow
+	err := row.Scan(
+		&i.ID,
+		&i.AlbumID,
+		&i.StoryDate,
+		&i.TitleCt,
+		&i.KeyEpoch,
+		&i.NoteCt,
+		&i.CreatedBy,
+		&i.State,
+		&i.Seq,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MemberJoinedEpoch,
+		&i.MemberRole,
+	)
+	return i, err
+}
+
+const listAssignableAlbumItems = `-- name: ListAssignableAlbumItems :many
+SELECT asset_id FROM album_items
+WHERE album_id = $1
+  AND state = 'active'
+  AND asset_id = ANY($2::char(16)[])
+  AND ($3::char(16) IS NULL OR added_by = $3::char(16))
+`
+
+type ListAssignableAlbumItemsParams struct {
+	AlbumID     string
+	AssetIds    []string
+	OnlyAddedBy pgtype.Text
+}
+
+// 归入前的一次性校验：只返回"本册 active 且我有权移动"的条目。
+func (q *Queries) ListAssignableAlbumItems(ctx context.Context, arg ListAssignableAlbumItemsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAssignableAlbumItems, arg.AlbumID, arg.AssetIds, arg.OnlyAddedBy)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Stories{}
+	items := []string{}
 	for rows.Next() {
-		var i Stories
+		var asset_id string
+		if err := rows.Scan(&asset_id); err != nil {
+			return nil, err
+		}
+		items = append(items, asset_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStoriesForAlbum = `-- name: ListStoriesForAlbum :many
+SELECT
+  s.id, s.album_id, s.story_date, s.title_ct, s.key_epoch, s.note_ct, s.created_by, s.state, s.seq, s.created_at, s.updated_at,
+  (SELECT count(*) FROM album_items i
+     WHERE i.album_id = s.album_id AND i.story_id = s.id AND i.state = 'active')::bigint AS item_count,
+  COALESCE((SELECT i.asset_id FROM album_items i
+     WHERE i.album_id = s.album_id AND i.story_id = s.id AND i.state = 'active'
+     ORDER BY i.added_at DESC, i.asset_id DESC LIMIT 1), '')::text AS cover_asset_id
+FROM stories s
+JOIN album_members m ON m.album_id = s.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE s.album_id = $2
+  AND s.state = 'active'
+  AND s.key_epoch >= m.joined_epoch
+  AND (
+    $3::date IS NULL
+    OR (s.story_date, s.id) < ($3::date, $4::char(16))
+  )
+ORDER BY s.story_date DESC, s.id DESC
+LIMIT $5
+`
+
+type ListStoriesForAlbumParams struct {
+	UserID     string
+	AlbumID    string
+	BeforeDate pgtype.Date
+	BeforeID   pgtype.Text
+	RowLimit   int32
+}
+
+type ListStoriesForAlbumRow struct {
+	ID           string
+	AlbumID      string
+	StoryDate    pgtype.Date
+	TitleCt      []byte
+	KeyEpoch     int32
+	NoteCt       []byte
+	CreatedBy    string
+	State        string
+	Seq          int64
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
+	ItemCount    int64
+	CoverAssetID string
+}
+
+// 故事时间线：按 story_date DESC 翻页（跨年由客户端按日期归组），游标是 (story_date, id)。
+func (q *Queries) ListStoriesForAlbum(ctx context.Context, arg ListStoriesForAlbumParams) ([]ListStoriesForAlbumRow, error) {
+	rows, err := q.db.Query(ctx, listStoriesForAlbum,
+		arg.UserID,
+		arg.AlbumID,
+		arg.BeforeDate,
+		arg.BeforeID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListStoriesForAlbumRow{}
+	for rows.Next() {
+		var i ListStoriesForAlbumRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.AlbumID,
@@ -114,6 +288,8 @@ func (q *Queries) ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbum
 			&i.Seq,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ItemCount,
+			&i.CoverAssetID,
 		); err != nil {
 			return nil, err
 		}
@@ -123,6 +299,37 @@ func (q *Queries) ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbum
 		return nil, err
 	}
 	return items, nil
+}
+
+const setAlbumItemStory = `-- name: SetAlbumItemStory :execrows
+UPDATE album_items
+SET story_id = $1::char(16), seq = seq + 1
+WHERE album_id = $2
+  AND state = 'active'
+  AND asset_id = ANY($3::char(16)[])
+  AND ($4::char(16) IS NULL OR added_by = $4::char(16))
+`
+
+type SetAlbumItemStoryParams struct {
+	StoryID     pgtype.Text
+	AlbumID     string
+	AssetIds    []string
+	OnlyAddedBy pgtype.Text
+}
+
+// 条目归入 / 移出故事（story_id 为空即移出）。`only_added_by` 给非 owner 用：
+// upload 成员只能动自己加的条目。
+func (q *Queries) SetAlbumItemStory(ctx context.Context, arg SetAlbumItemStoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setAlbumItemStory,
+		arg.StoryID,
+		arg.AlbumID,
+		arg.AssetIds,
+		arg.OnlyAddedBy,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const softDeleteStory = `-- name: SoftDeleteStory :execrows

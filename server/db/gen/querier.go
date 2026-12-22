@@ -25,6 +25,8 @@ type Querier interface {
 	CountActiveAssets(ctx context.Context, libraryID string) (int64, error)
 	CountActiveDevices(ctx context.Context, userID string) (int64, error)
 	CountAlbumItems(ctx context.Context, albumID string) (int64, error)
+	// 时间线上的总张数：散片区与故事详情各有自己的口径（都受 from_join 过滤）。
+	CountAlbumItemsScoped(ctx context.Context, arg CountAlbumItemsScopedParams) (int64, error)
 	// 轮换后自检用：某个 epoch 上一共有几条信封。
 	CountAlbumKeyEnvelopesAtEpoch(ctx context.Context, arg CountAlbumKeyEnvelopesAtEpochParams) (int64, error)
 	// ---------------------------------------------------------------- 成员邀请与轮换（Phase 1-2，§8.4.2 / §8.4.3）
@@ -35,6 +37,7 @@ type Querier interface {
 	// 限流用：某号码 / 某 IP 在时间窗内已发送的条数（§6.5.5）。
 	CountSMSCodesSince(ctx context.Context, arg CountSMSCodesSinceParams) (int64, error)
 	CountShareLinkItemsByState(ctx context.Context, arg CountShareLinkItemsByStateParams) (int64, error)
+	CountStoriesForAlbum(ctx context.Context, arg CountStoriesForAlbumParams) (int64, error)
 	// 相册：叙事容器，只持有引用（§8.0）。Phase 0 只落契约级读写。
 	CreateAlbum(ctx context.Context, arg CreateAlbumParams) (Albums, error)
 	// 素材与原始资源/派生变体（§7.2、P0-6）。
@@ -49,6 +52,9 @@ type Querier interface {
 	// 分享链接：快照一次写入、永不跟随相册变化（R30）；服务端只中转密文（§8.12）。
 	CreateShareLink(ctx context.Context, arg CreateShareLinkParams) (ShareLinks, error)
 	// 故事：相册的下级对象，必须属于一个相册；唯一必填字段 story_date（§7.2、§8.0.2）。
+	//
+	// 读口径与条目一致：只写 key_epoch，读取时按"我持有的信封"过滤（`key_epoch >= joined_epoch`），
+	// 因此 `from_join` 成员看不到加入前的故事，轮换后旧故事也不需要重封标题。
 	CreateStory(ctx context.Context, arg CreateStoryParams) (Stories, error)
 	// 上传主链（§5.1 ④⑤⑥、§5.2 断点续传）。
 	// storage_key 只由服务端写入，任何查询都不接受客户端传入的 key（R33）。
@@ -68,6 +74,8 @@ type Querier interface {
 	DeleteShareLinkItems(ctx context.Context, linkID string) (int64, error)
 	DeleteStorageObject(ctx context.Context, storageKey string) (int64, error)
 	DeleteUploadSessionsByAsset(ctx context.Context, assetID string) (int64, error)
+	// 删故事只解散分组：条目回到散片区（story_id 置空），照片、对象与配额一概不动。
+	DetachStoryItems(ctx context.Context, arg DetachStoryItemsParams) (int64, error)
 	// Outbox 任务（§7.2 jobs）：verify_asset 校验、purge_asset 彻底删除。
 	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Jobs, error)
 	FinishJob(ctx context.Context, id int64) (int64, error)
@@ -99,6 +107,8 @@ type Querier interface {
 	GetShareLink(ctx context.Context, id string) (ShareLinks, error)
 	GetStorageObject(ctx context.Context, storageKey string) (StorageObjects, error)
 	GetStory(ctx context.Context, id string) (Stories, error)
+	// 单册详情：必须是我能看见的故事（在册 + 该故事的 epoch 我有信封）。
+	GetStoryForMember(ctx context.Context, arg GetStoryForMemberParams) (GetStoryForMemberRow, error)
 	GetUploadSession(ctx context.Context, id string) (UploadSessions, error)
 	GetUploadSessionForUser(ctx context.Context, arg GetUploadSessionForUserParams) (UploadSessions, error)
 	GetUser(ctx context.Context, id string) (Users, error)
@@ -153,6 +163,8 @@ type Querier interface {
 	// 批量操作前的一次性归属校验：少一个 id 就说明调用者越权，整批拒绝，
 	// 不做"部分成功"（与 assets:batch-urls 同一口径）。
 	ListAssetStatesInLibrary(ctx context.Context, arg ListAssetStatesInLibraryParams) ([]ListAssetStatesInLibraryRow, error)
+	// 归入前的一次性校验：只返回"本册 active 且我有权移动"的条目。
+	ListAssignableAlbumItems(ctx context.Context, arg ListAssignableAlbumItemsParams) ([]string, error)
 	// 只返回已提交水位（commit_xid < pg_snapshot_xmin）内的行：避免"未提交的小 seq 先被读到"。
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
 	ListCompletedSessionsByAsset(ctx context.Context, arg ListCompletedSessionsByAssetParams) ([]UploadSessions, error)
@@ -183,7 +195,8 @@ type Querier interface {
 	ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error)
 	// 物理对象 key 由 (uid, assetId, role, variant) 决定，按会话反查即可，不依赖字符串拼接。
 	ListStorageObjectsForAsset(ctx context.Context, assetID string) ([]StorageObjects, error)
-	ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbumParams) ([]Stories, error)
+	// 故事时间线：按 story_date DESC 翻页（跨年由客户端按日期归组），游标是 (story_date, id)。
+	ListStoriesForAlbum(ctx context.Context, arg ListStoriesForAlbumParams) ([]ListStoriesForAlbumRow, error)
 	// 回收站列表：按 trashed_at 倒序键集分页（排序键是"什么时候删的"，不是拍摄时间）。
 	ListTrashedAssetsPage(ctx context.Context, arg ListTrashedAssetsPageParams) ([]ListTrashedAssetsPageRow, error)
 	LockJob(ctx context.Context, arg LockJobParams) (int64, error)
@@ -209,6 +222,9 @@ type Querier interface {
 	// 而不是笼统的 AUTH_INVALID。哈希本身不可反推出令牌。
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) (int64, error)
 	RevokeShareLink(ctx context.Context, id string) (int64, error)
+	// 条目归入 / 移出故事（story_id 为空即移出）。`only_added_by` 给非 owner 用：
+	// upload 成员只能动自己加的条目。
+	SetAlbumItemStory(ctx context.Context, arg SetAlbumItemStoryParams) (int64, error)
 	SetAssetFavorite(ctx context.Context, arg SetAssetFavoriteParams) (int64, error)
 	SetAssetVerifyState(ctx context.Context, arg SetAssetVerifyStateParams) (int64, error)
 	SoftDeleteStory(ctx context.Context, arg SoftDeleteStoryParams) (int64, error)

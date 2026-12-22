@@ -353,6 +353,47 @@ class AlbumCrypto {
     }
   }
 
+  /// 故事标题：用故事自己的 epoch 的 AK 加密（AAD 绑 albumId + storyId + epoch）。
+  String encryptStoryTitle({
+    required String albumId,
+    required String storyId,
+    required int epoch,
+    required String title,
+    required Uint8List ak,
+  }) {
+    final nonce = sodium.randombytes.buf(_nonceBytes);
+    final body = _aeadEncrypt(
+      key: ak,
+      nonce: nonce,
+      plain: Uint8List.fromList(utf8.encode(title)),
+      aad: EnvelopeAad.storyTitle(albumId, storyId, epoch),
+    );
+    return _encodeB64(<int>[...nonce, ...body]);
+  }
+
+  /// 解故事标题；解不开返回空串（界面退回按日期显示）。
+  String decryptStoryTitle({
+    required String albumId,
+    required String storyId,
+    required int epoch,
+    required String titleCtBase64,
+    required Uint8List ak,
+  }) {
+    try {
+      final raw = _decodeB64(titleCtBase64);
+      if (raw.length < _nonceBytes + _tagBytes) return '';
+      final plain = _aeadDecrypt(
+        key: ak,
+        nonce: Uint8List.sublistView(raw, 0, _nonceBytes),
+        body: Uint8List.sublistView(raw, _nonceBytes),
+        aad: EnvelopeAad.storyTitle(albumId, storyId, epoch),
+      );
+      return utf8.decode(plain, allowMalformed: true);
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// 把素材的 FK 包成相册条目（AAD 绑定 albumId/assetId/epoch）。
   String wrapFk({
     required String albumId,

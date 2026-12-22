@@ -85,6 +85,40 @@ func (q *Queries) CountAlbumItems(ctx context.Context, albumID string) (int64, e
 	return count, err
 }
 
+const countAlbumItemsScoped = `-- name: CountAlbumItemsScoped :one
+SELECT count(*)::bigint AS count
+FROM album_items i
+JOIN album_members m ON m.album_id = i.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE i.album_id = $2
+  AND i.state = 'active'
+  AND i.key_epoch >= m.joined_epoch
+  AND (
+    $3::text = 'all'
+    OR ($3::text = 'loose' AND i.story_id IS NULL)
+    OR ($3::text = 'story' AND i.story_id = $4::char(16))
+  )
+`
+
+type CountAlbumItemsScopedParams struct {
+	UserID  string
+	AlbumID string
+	Scope   string
+	StoryID pgtype.Text
+}
+
+// 时间线上的总张数：散片区与故事详情各有自己的口径（都受 from_join 过滤）。
+func (q *Queries) CountAlbumItemsScoped(ctx context.Context, arg CountAlbumItemsScopedParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlbumItemsScoped,
+		arg.UserID,
+		arg.AlbumID,
+		arg.Scope,
+		arg.StoryID,
+	)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countAlbumKeyEnvelopesAtEpoch = `-- name: CountAlbumKeyEnvelopesAtEpoch :one
 SELECT count(*)::bigint AS count FROM album_key_envelopes
 WHERE album_id = $1 AND epoch = $2
@@ -476,16 +510,23 @@ WHERE i.album_id = $2
   AND i.state = 'active'
   AND i.key_epoch >= m.joined_epoch
   AND (
-    $3::timestamptz IS NULL
-    OR (COALESCE(a.taken_at, a.created_at), a.id) < ($3::timestamptz, $4::char(16))
+    $3::text = 'all'
+    OR ($3::text = 'loose' AND i.story_id IS NULL)
+    OR ($3::text = 'story' AND i.story_id = $4::char(16))
+  )
+  AND (
+    $5::timestamptz IS NULL
+    OR (COALESCE(a.taken_at, a.created_at), a.id) < ($5::timestamptz, $6::char(16))
   )
 ORDER BY sort_at DESC, i.asset_id DESC
-LIMIT $5
+LIMIT $7
 `
 
 type ListAlbumItemsWithAssetsParams struct {
 	UserID   string
 	AlbumID  string
+	Scope    string
+	StoryID  pgtype.Text
 	BeforeAt pgtype.Timestamptz
 	BeforeID pgtype.Text
 	RowLimit int32
@@ -520,6 +561,8 @@ func (q *Queries) ListAlbumItemsWithAssets(ctx context.Context, arg ListAlbumIte
 	rows, err := q.db.Query(ctx, listAlbumItemsWithAssets,
 		arg.UserID,
 		arg.AlbumID,
+		arg.Scope,
+		arg.StoryID,
 		arg.BeforeAt,
 		arg.BeforeID,
 		arg.RowLimit,
@@ -1115,7 +1158,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)
 ON CONFLICT (album_id, asset_id) DO UPDATE SET
     wrapped_fk = EXCLUDED.wrapped_fk,
     key_epoch = EXCLUDED.key_epoch,
-    story_id = EXCLUDED.story_id,
+    -- 重复加入不把已归好的故事冲掉：只有显式给了 story_id 才改归属（§8.0.2）。
+    story_id = COALESCE(EXCLUDED.story_id, album_items.story_id),
     seq = EXCLUDED.seq,
     state = 'active',
     removed_at = NULL,
