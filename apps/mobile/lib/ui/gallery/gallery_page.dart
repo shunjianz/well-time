@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../core/albums/controller.dart';
 import '../../core/download/media_service.dart';
 import '../../core/library/api.dart';
 import '../../core/library/controller.dart';
 import '../../core/library/models.dart';
 import '../../core/library/window.dart';
 import '../theme.dart';
+import '../albums/album_picker.dart';
 import '../trash/trash_page.dart';
 import '../usage/usage_page.dart';
 import '../viewer/asset_viewer_page.dart';
@@ -23,6 +25,8 @@ class GalleryPage extends StatefulWidget {
     this.media,
     this.trashApi,
     this.onUnlock,
+    this.albums,
+    this.onOpenAlbums,
   });
 
   final LibraryController controller;
@@ -35,6 +39,12 @@ class GalleryPage extends StatefulWidget {
 
   /// 未解锁时点照片的去处（解锁页）；为空表示不提供解锁入口。
   final VoidCallback? onUnlock;
+
+  /// 相册控制器；为空时不显示「相册」入口与「加入相册」。
+  final AlbumsController? albums;
+
+  /// 打开相册列表页。
+  final VoidCallback? onOpenAlbums;
 
   @override
   State<GalleryPage> createState() => _GalleryPageState();
@@ -108,6 +118,7 @@ class _GalleryPageState extends State<GalleryPage> {
                   ),
                 ),
                 onTrash: widget.trashApi == null ? null : _openTrash,
+                onAlbums: widget.onOpenAlbums,
               ),
             Expanded(
               child: RefreshIndicator(
@@ -125,6 +136,8 @@ class _GalleryPageState extends State<GalleryPage> {
                 count: _selected.length,
                 busy: _deleting,
                 onDelete: _confirmDelete,
+                onAddToAlbum:
+                    widget.albums == null ? null : _addSelectedToAlbum,
               ),
           ],
         ),
@@ -433,6 +446,34 @@ class _GalleryPageState extends State<GalleryPage> {
     }
   }
 
+  /// 多选「加入相册」：先选册，再逐张包 FK（需要解锁）。
+  Future<void> _addSelectedToAlbum() async {
+    final albums = widget.albums;
+    if (albums == null || _selected.isEmpty || _deleting) return;
+    final picked = await showAlbumPicker(context, albums);
+    if (picked == null || !mounted) return;
+    setState(() => _deleting = true);
+    try {
+      final chosen = _controller.window.items
+          .where((asset) => _selected.contains(asset.assetId))
+          .toList(growable: false);
+      final added = await albums.addAssets(picked, chosen);
+      if (!mounted) return;
+      if (added > 0) {
+        _exitSelection();
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            added > 0 ? '已加入相册 · $added 张' : (albums.error ?? '加入失败，请稍后重试'),
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
   /// 回收站入口：恢复后回到宫格，因此回来时重拉第一页。
   Future<void> _openTrash() async {
     final api = widget.trashApi;
@@ -528,11 +569,15 @@ class _DeleteBar extends StatelessWidget {
     required this.count,
     required this.busy,
     required this.onDelete,
+    this.onAddToAlbum,
   });
 
   final int count;
   final bool busy;
   final Future<void> Function() onDelete;
+
+  /// 为空时不显示「加入相册」（未接相册或未解锁）。
+  final Future<void> Function()? onAddToAlbum;
 
   @override
   Widget build(BuildContext context) {
@@ -550,7 +595,19 @@ class _DeleteBar extends StatelessWidget {
               style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
             ),
           ),
-          const SizedBox(width: 12),
+          const SizedBox(width: 8),
+          if (onAddToAlbum != null)
+            OutlinedButton(
+              onPressed: count == 0 || busy ? null : () => onAddToAlbum!(),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: WtColors.ink,
+                side: const BorderSide(color: WtColors.line),
+                shape: const RoundedRectangleBorder(borderRadius: WtRadius.chip),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              ),
+              child: const Text('加入相册', style: TextStyle(fontSize: 12.5)),
+            ),
+          const SizedBox(width: 8),
           FilledButton(
             onPressed: count == 0 || busy ? null : () => onDelete(),
             style: FilledButton.styleFrom(
@@ -584,6 +641,7 @@ class _TitleBar extends StatelessWidget {
     required this.onFilter,
     required this.onUsage,
     this.onTrash,
+    this.onAlbums,
   });
 
   final VoidCallback onFilter;
@@ -591,6 +649,9 @@ class _TitleBar extends StatelessWidget {
 
   /// 回收站入口；为空时不渲染（只读会话没有删除能力）。
   final VoidCallback? onTrash;
+
+  /// 相册入口。
+  final VoidCallback? onAlbums;
 
   @override
   Widget build(BuildContext context) {
@@ -610,6 +671,10 @@ class _TitleBar extends StatelessWidget {
           ),
           _RoundIconButton(icon: Icons.tune, onTap: onFilter),
           const SizedBox(width: 8),
+          if (onAlbums != null) ...<Widget>[
+            _RoundIconButton(icon: Icons.photo_album_outlined, onTap: onAlbums!),
+            const SizedBox(width: 8),
+          ],
           if (onTrash != null) ...<Widget>[
             _RoundIconButton(icon: Icons.delete_outline, onTap: onTrash!),
             const SizedBox(width: 8),

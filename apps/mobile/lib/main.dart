@@ -1,7 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:sodium_libs/sodium_libs.dart';
 
+import 'core/albums/album_crypto.dart';
+import 'core/albums/api.dart';
+import 'core/albums/controller.dart';
 import 'core/brand.dart';
+import 'core/crypto/crockford_base32.dart';
 import 'core/crypto/mk_unseal.dart';
 import 'core/download/downloader.dart';
 import 'core/download/media_service.dart';
@@ -10,11 +14,12 @@ import 'core/library/api.dart';
 import 'core/library/controller.dart';
 import 'core/unlock/keys_api.dart';
 import 'core/unlock/unlock_session.dart';
+import 'ui/albums/albums_page.dart';
 import 'ui/gallery/gallery_page.dart';
 import 'ui/theme.dart';
 import 'ui/unlock/unlock_page.dart';
 
-/// 客户端入口（Phase 0-6）：云图库宫格 + 回收站 + 解锁后看真图与原图。
+/// 客户端入口（Phase 1-1）：云图库宫格 + 回收站 + 相册容器 + 解锁后看真图与原图。
 ///
 /// 启动顺序：`sodiumInit()` → 建传输与接口 → 建解锁会话（初始锁定）→ 进云图库。
 /// 未解锁时宫格画占位块，点任意一张都会引导去「解锁」，不会假装加载失败。
@@ -66,6 +71,22 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
     mutations: _api,
   );
 
+  late final HttpAlbumsApi _albumsApi = HttpAlbumsApi(_transport);
+
+  /// 相册钥匙：AK 信封用本人 LK 包裹（成员邀请轮次改为 UK 公钥封装）。
+  late final AlbumCrypto _albumCrypto = AlbumCrypto(
+    sodium: widget.sodium,
+    session: _session,
+  );
+
+  late final AlbumsController _albums = AlbumsController(
+    api: _albumsApi,
+    crypto: _albumCrypto,
+    // §7.1：资源 ID 由客户端生成，16 字符 Crockford Base32（10 字节随机）。
+    albumIdFactory: () =>
+        CrockfordBase32.encode(widget.sodium.randombytes.buf(10)),
+  );
+
   /// 解锁后才建立：缩略图缓存与原图下载都要用 `LK`。
   LibraryMediaService? _media;
 
@@ -79,7 +100,17 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
   void dispose() {
     _session.lock();
     _media?.clear();
+    _albumCrypto.clearKeyCache();
     super.dispose();
+  }
+
+  /// 打开相册列表（未解锁时列表仍可看张数，名字显示「已加密的相册」）。
+  void _openAlbums() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AlbumsPage(controller: _albums, media: _media),
+      ),
+    );
   }
 
   Future<void> _openUnlock() async {
@@ -115,6 +146,8 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
         media: _media,
         trashApi: _api,
         onUnlock: _openUnlock,
+        albums: _albums,
+        onOpenAlbums: _openAlbums,
       ),
     );
   }

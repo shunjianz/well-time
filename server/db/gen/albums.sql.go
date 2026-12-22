@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countActiveAlbumItems = `-- name: CountActiveAlbumItems :one
+SELECT count(*)::bigint AS count FROM album_items WHERE album_id = $1 AND state = 'active'
+`
+
+func (q *Queries) CountActiveAlbumItems(ctx context.Context, albumID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveAlbumItems, albumID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countAlbumItems = `-- name: CountAlbumItems :one
 SELECT count(*)::bigint AS count FROM album_items WHERE album_id = $1 AND state = 'active'
 `
@@ -81,6 +92,18 @@ func (q *Queries) CreateAlbum(ctx context.Context, arg CreateAlbumParams) (Album
 	return i, err
 }
 
+const deleteAlbumRow = `-- name: DeleteAlbumRow :execrows
+DELETE FROM albums WHERE id = $1
+`
+
+func (q *Queries) DeleteAlbumRow(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAlbumRow, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getAlbum = `-- name: GetAlbum :one
 SELECT id, owner_user_id, name_ct, name_alg, key_epoch, history_policy, access_mode, pwd_salt, pwd_kdf, pwd_set_at, pwd_epoch_count, cover_asset_id, member_count, item_count, state, frozen_reason, trashed_at, purge_after, seq, created_at, updated_at FROM albums WHERE id = $1
 `
@@ -110,6 +133,78 @@ func (q *Queries) GetAlbum(ctx context.Context, id string) (Albums, error) {
 		&i.Seq,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getAlbumForMember = `-- name: GetAlbumForMember :one
+
+SELECT a.id, a.owner_user_id, a.name_ct, a.name_alg, a.key_epoch, a.history_policy, a.access_mode, a.pwd_salt, a.pwd_kdf, a.pwd_set_at, a.pwd_epoch_count, a.cover_asset_id, a.member_count, a.item_count, a.state, a.frozen_reason, a.trashed_at, a.purge_after, a.seq, a.created_at, a.updated_at, m.role AS member_role, m.joined_epoch AS member_joined_epoch
+FROM albums a
+JOIN album_members m ON m.album_id = a.id AND m.user_id = $1 AND m.state = 'active'
+WHERE a.id = $2 AND a.state <> 'purged'
+`
+
+type GetAlbumForMemberParams struct {
+	UserID string
+	ID     string
+}
+
+type GetAlbumForMemberRow struct {
+	ID                string
+	OwnerUserID       string
+	NameCt            []byte
+	NameAlg           string
+	KeyEpoch          int32
+	HistoryPolicy     string
+	AccessMode        string
+	PwdSalt           []byte
+	PwdKdf            []byte
+	PwdSetAt          pgtype.Timestamptz
+	PwdEpochCount     int32
+	CoverAssetID      pgtype.Text
+	MemberCount       int32
+	ItemCount         int32
+	State             string
+	FrozenReason      pgtype.Text
+	TrashedAt         pgtype.Timestamptz
+	PurgeAfter        pgtype.Timestamptz
+	Seq               int64
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
+	MemberRole        string
+	MemberJoinedEpoch int32
+}
+
+// ---------------------------------------------------------------- 相册（Phase 1-1：owner 单成员）
+// 只有活跃成员能看到相册本体（后续邀请轮次里同一查询即可支持多成员）。
+func (q *Queries) GetAlbumForMember(ctx context.Context, arg GetAlbumForMemberParams) (GetAlbumForMemberRow, error) {
+	row := q.db.QueryRow(ctx, getAlbumForMember, arg.UserID, arg.ID)
+	var i GetAlbumForMemberRow
+	err := row.Scan(
+		&i.ID,
+		&i.OwnerUserID,
+		&i.NameCt,
+		&i.NameAlg,
+		&i.KeyEpoch,
+		&i.HistoryPolicy,
+		&i.AccessMode,
+		&i.PwdSalt,
+		&i.PwdKdf,
+		&i.PwdSetAt,
+		&i.PwdEpochCount,
+		&i.CoverAssetID,
+		&i.MemberCount,
+		&i.ItemCount,
+		&i.State,
+		&i.FrozenReason,
+		&i.TrashedAt,
+		&i.PurgeAfter,
+		&i.Seq,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.MemberRole,
+		&i.MemberJoinedEpoch,
 	)
 	return i, err
 }
@@ -215,6 +310,128 @@ func (q *Queries) ListAlbumItems(ctx context.Context, arg ListAlbumItemsParams) 
 	return items, nil
 }
 
+const listAlbumItemsWithAssets = `-- name: ListAlbumItemsWithAssets :many
+SELECT
+  i.asset_id,
+  i.added_at,
+  i.key_epoch,
+  i.story_id,
+  i.wrapped_fk,
+  a.media_type,
+  a.source,
+  a.source_device_id,
+  a.taken_at,
+  a.width,
+  a.height,
+  a.duration_ms,
+  a.verify_state,
+  a.ciphertext_size,
+  encode(a.dedupe_tag, 'hex') AS dedupe_tag,
+  a.hash_alg,
+  COALESCE(a.taken_at, a.created_at) AS sort_at,
+  (
+    ((COALESCE(a.taken_at, a.created_at) AT TIME ZONE 'UTC')
+      + make_interval(mins => COALESCE(a.taken_tz_offset, 0)))::date
+  ) AS taken_day,
+  count(*) OVER (
+    PARTITION BY (
+      ((COALESCE(a.taken_at, a.created_at) AT TIME ZONE 'UTC')
+        + make_interval(mins => COALESCE(a.taken_tz_offset, 0)))::date
+    )
+  )::bigint AS day_count,
+  ARRAY(SELECT DISTINCT r.role FROM asset_resources r WHERE r.asset_id = i.asset_id)::text[] AS resource_roles,
+  ARRAY(SELECT DISTINCT af.variant FROM asset_files af WHERE af.asset_id = i.asset_id)::text[] AS variants
+FROM album_items i
+JOIN assets a ON a.id = i.asset_id AND a.state = 'active'
+WHERE i.album_id = $1
+  AND i.state = 'active'
+  AND (
+    $2::timestamptz IS NULL
+    OR (COALESCE(a.taken_at, a.created_at), a.id) < ($2::timestamptz, $3::char(16))
+  )
+ORDER BY sort_at DESC, i.asset_id DESC
+LIMIT $4
+`
+
+type ListAlbumItemsWithAssetsParams struct {
+	AlbumID  string
+	BeforeAt pgtype.Timestamptz
+	BeforeID pgtype.Text
+	RowLimit int32
+}
+
+type ListAlbumItemsWithAssetsRow struct {
+	AssetID        string
+	AddedAt        pgtype.Timestamptz
+	KeyEpoch       int32
+	StoryID        pgtype.Text
+	WrappedFk      []byte
+	MediaType      string
+	Source         string
+	SourceDeviceID pgtype.Text
+	TakenAt        pgtype.Timestamptz
+	Width          pgtype.Int4
+	Height         pgtype.Int4
+	DurationMs     pgtype.Int4
+	VerifyState    string
+	CiphertextSize int64
+	DedupeTag      string
+	HashAlg        string
+	SortAt         pgtype.Timestamptz
+	TakenDay       pgtype.Date
+	DayCount       int64
+	ResourceRoles  []string
+	Variants       []string
+}
+
+// 相册内时间线（宫格同样用它）：排序键与云图库一致，素材被删后行由 worker 清掉。
+func (q *Queries) ListAlbumItemsWithAssets(ctx context.Context, arg ListAlbumItemsWithAssetsParams) ([]ListAlbumItemsWithAssetsRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumItemsWithAssets,
+		arg.AlbumID,
+		arg.BeforeAt,
+		arg.BeforeID,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumItemsWithAssetsRow{}
+	for rows.Next() {
+		var i ListAlbumItemsWithAssetsRow
+		if err := rows.Scan(
+			&i.AssetID,
+			&i.AddedAt,
+			&i.KeyEpoch,
+			&i.StoryID,
+			&i.WrappedFk,
+			&i.MediaType,
+			&i.Source,
+			&i.SourceDeviceID,
+			&i.TakenAt,
+			&i.Width,
+			&i.Height,
+			&i.DurationMs,
+			&i.VerifyState,
+			&i.CiphertextSize,
+			&i.DedupeTag,
+			&i.HashAlg,
+			&i.SortAt,
+			&i.TakenDay,
+			&i.DayCount,
+			&i.ResourceRoles,
+			&i.Variants,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAlbumKeyEnvelopesForUser = `-- name: ListAlbumKeyEnvelopesForUser :many
 SELECT e.album_id, e.user_id, e.epoch, e.wrapped_ak, e.alg, e.created_by, e.created_at FROM album_key_envelopes e
 JOIN album_members m ON m.album_id = e.album_id AND m.user_id = e.user_id
@@ -230,6 +447,46 @@ type ListAlbumKeyEnvelopesForUserParams struct {
 // 只返回 epoch >= joined_epoch 的信封（P1-7）。
 func (q *Queries) ListAlbumKeyEnvelopesForUser(ctx context.Context, arg ListAlbumKeyEnvelopesForUserParams) ([]AlbumKeyEnvelopes, error) {
 	rows, err := q.db.Query(ctx, listAlbumKeyEnvelopesForUser, arg.AlbumID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AlbumKeyEnvelopes{}
+	for rows.Next() {
+		var i AlbumKeyEnvelopes
+		if err := rows.Scan(
+			&i.AlbumID,
+			&i.UserID,
+			&i.Epoch,
+			&i.WrappedAk,
+			&i.Alg,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumKeyEnvelopesForUserByAlbums = `-- name: ListAlbumKeyEnvelopesForUserByAlbums :many
+SELECT album_id, user_id, epoch, wrapped_ak, alg, created_by, created_at FROM album_key_envelopes
+WHERE user_id = $1 AND album_id = ANY($2::char(16)[])
+ORDER BY album_id, epoch
+`
+
+type ListAlbumKeyEnvelopesForUserByAlbumsParams struct {
+	UserID   string
+	AlbumIds []string
+}
+
+// 列表页一次取回多册的信封（避免每册一次往返）；调用方取每册最大 epoch。
+func (q *Queries) ListAlbumKeyEnvelopesForUserByAlbums(ctx context.Context, arg ListAlbumKeyEnvelopesForUserByAlbumsParams) ([]AlbumKeyEnvelopes, error) {
+	rows, err := q.db.Query(ctx, listAlbumKeyEnvelopesForUserByAlbums, arg.UserID, arg.AlbumIds)
 	if err != nil {
 		return nil, err
 	}
@@ -288,6 +545,301 @@ func (q *Queries) ListAlbumMembers(ctx context.Context, albumID string) ([]Album
 		return nil, err
 	}
 	return items, nil
+}
+
+const listAlbumsForUser = `-- name: ListAlbumsForUser :many
+SELECT a.id, a.owner_user_id, a.name_ct, a.name_alg, a.key_epoch, a.history_policy, a.access_mode, a.pwd_salt, a.pwd_kdf, a.pwd_set_at, a.pwd_epoch_count, a.cover_asset_id, a.member_count, a.item_count, a.state, a.frozen_reason, a.trashed_at, a.purge_after, a.seq, a.created_at, a.updated_at, m.role AS member_role,
+  (SELECT count(*) FROM album_items i WHERE i.album_id = a.id AND i.state = 'active')::bigint AS active_item_count
+FROM albums a
+JOIN album_members m ON m.album_id = a.id
+WHERE m.user_id = $1
+  AND m.state = 'active'
+  AND a.state = 'active'
+  AND (
+    ($2::text = 'created' AND m.role = 'owner')
+    OR ($2::text = 'joined' AND m.role <> 'owner')
+  )
+ORDER BY a.updated_at DESC, a.id DESC
+LIMIT $3
+`
+
+type ListAlbumsForUserParams struct {
+	UserID   string
+	Scope    string
+	RowLimit int32
+}
+
+type ListAlbumsForUserRow struct {
+	ID              string
+	OwnerUserID     string
+	NameCt          []byte
+	NameAlg         string
+	KeyEpoch        int32
+	HistoryPolicy   string
+	AccessMode      string
+	PwdSalt         []byte
+	PwdKdf          []byte
+	PwdSetAt        pgtype.Timestamptz
+	PwdEpochCount   int32
+	CoverAssetID    pgtype.Text
+	MemberCount     int32
+	ItemCount       int32
+	State           string
+	FrozenReason    pgtype.Text
+	TrashedAt       pgtype.Timestamptz
+	PurgeAfter      pgtype.Timestamptz
+	Seq             int64
+	CreatedAt       pgtype.Timestamptz
+	UpdatedAt       pgtype.Timestamptz
+	MemberRole      string
+	ActiveItemCount int64
+}
+
+// 「我创建的 / 我加入的」两栏：按角色切分，回收站与已删除的不出现。
+// item_count 直接取列（写入时在同一事务里重算），避免列表页每行一次子查询。
+func (q *Queries) ListAlbumsForUser(ctx context.Context, arg ListAlbumsForUserParams) ([]ListAlbumsForUserRow, error) {
+	rows, err := q.db.Query(ctx, listAlbumsForUser, arg.UserID, arg.Scope, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumsForUserRow{}
+	for rows.Next() {
+		var i ListAlbumsForUserRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerUserID,
+			&i.NameCt,
+			&i.NameAlg,
+			&i.KeyEpoch,
+			&i.HistoryPolicy,
+			&i.AccessMode,
+			&i.PwdSalt,
+			&i.PwdKdf,
+			&i.PwdSetAt,
+			&i.PwdEpochCount,
+			&i.CoverAssetID,
+			&i.MemberCount,
+			&i.ItemCount,
+			&i.State,
+			&i.FrozenReason,
+			&i.TrashedAt,
+			&i.PurgeAfter,
+			&i.Seq,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.MemberRole,
+			&i.ActiveItemCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listDuePurgeAlbums = `-- name: ListDuePurgeAlbums :many
+SELECT id, owner_user_id, name_ct, name_alg, key_epoch, history_policy, access_mode, pwd_salt, pwd_kdf, pwd_set_at, pwd_epoch_count, cover_asset_id, member_count, item_count, state, frozen_reason, trashed_at, purge_after, seq, created_at, updated_at FROM albums
+WHERE state = 'trashed' AND purge_after <= now()
+ORDER BY purge_after
+LIMIT $1
+`
+
+func (q *Queries) ListDuePurgeAlbums(ctx context.Context, rowLimit int32) ([]Albums, error) {
+	rows, err := q.db.Query(ctx, listDuePurgeAlbums, rowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Albums{}
+	for rows.Next() {
+		var i Albums
+		if err := rows.Scan(
+			&i.ID,
+			&i.OwnerUserID,
+			&i.NameCt,
+			&i.NameAlg,
+			&i.KeyEpoch,
+			&i.HistoryPolicy,
+			&i.AccessMode,
+			&i.PwdSalt,
+			&i.PwdKdf,
+			&i.PwdSetAt,
+			&i.PwdEpochCount,
+			&i.CoverAssetID,
+			&i.MemberCount,
+			&i.ItemCount,
+			&i.State,
+			&i.FrozenReason,
+			&i.TrashedAt,
+			&i.PurgeAfter,
+			&i.Seq,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLinkedAssetIDs = `-- name: ListLinkedAssetIDs :many
+SELECT a.id FROM assets a
+WHERE a.library_id = $1
+  AND a.state = 'active'
+  AND a.id = ANY($2::char(16)[])
+`
+
+type ListLinkedAssetIDsParams struct {
+	LibraryID string
+	Ids       []string
+}
+
+// 加入相册前的一次性归属校验：只返回"本库 + active + 未入册"的素材。
+func (q *Queries) ListLinkedAssetIDs(ctx context.Context, arg ListLinkedAssetIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listLinkedAssetIDs, arg.LibraryID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const removeAlbumItem = `-- name: RemoveAlbumItem :execrows
+UPDATE album_items
+SET state = 'removed', removed_at = now(), removed_by = $1,
+    removed_reason = $2, seq = $3
+WHERE album_id = $4 AND asset_id = ANY($5::char(16)[]) AND state = 'active'
+`
+
+type RemoveAlbumItemParams struct {
+	RemovedBy     pgtype.Text
+	RemovedReason pgtype.Text
+	Seq           int64
+	AlbumID       string
+	AssetIds      []string
+}
+
+func (q *Queries) RemoveAlbumItem(ctx context.Context, arg RemoveAlbumItemParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeAlbumItem,
+		arg.RemovedBy,
+		arg.RemovedReason,
+		arg.Seq,
+		arg.AlbumID,
+		arg.AssetIds,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const restoreAlbum = `-- name: RestoreAlbum :execrows
+UPDATE albums
+SET state = 'active', trashed_at = NULL, purge_after = NULL, updated_at = now(), seq = seq + 1
+WHERE id = $1 AND state = 'trashed'
+`
+
+func (q *Queries) RestoreAlbum(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, restoreAlbum, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const revokeAlbumShareLinks = `-- name: RevokeAlbumShareLinks :execrows
+UPDATE share_links SET state = 'revoked', revoked_at = now()
+WHERE album_id = $1 AND state = 'active'
+`
+
+// 删册即作废该册所有分享链接（§8.12）：恢复相册不恢复链接，撤销是单向的。
+func (q *Queries) RevokeAlbumShareLinks(ctx context.Context, albumID string) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeAlbumShareLinks, albumID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const syncAlbumItemCount = `-- name: SyncAlbumItemCount :execrows
+UPDATE albums
+SET item_count = (
+      SELECT count(*) FROM album_items i WHERE i.album_id = $1 AND i.state = 'active'
+    ),
+    updated_at = now(),
+    seq = seq + 1
+WHERE id = $1
+`
+
+// 条目增删后在同一事务里重算引用数（相册不计配额，§8.10）。
+func (q *Queries) SyncAlbumItemCount(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, syncAlbumItemCount, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const trashAlbum = `-- name: TrashAlbum :execrows
+UPDATE albums
+SET state = 'trashed',
+    trashed_at = now(),
+    purge_after = now() + make_interval(days => $1::int),
+    updated_at = now(),
+    seq = seq + 1
+WHERE id = $2 AND state = 'active'
+`
+
+type TrashAlbumParams struct {
+	RetentionDays int32
+	ID            string
+}
+
+func (q *Queries) TrashAlbum(ctx context.Context, arg TrashAlbumParams) (int64, error) {
+	result, err := q.db.Exec(ctx, trashAlbum, arg.RetentionDays, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateAlbumName = `-- name: UpdateAlbumName :execrows
+UPDATE albums
+SET name_ct = $1, name_alg = $2, updated_at = now(), seq = seq + 1
+WHERE id = $3 AND state = 'active'
+`
+
+type UpdateAlbumNameParams struct {
+	NameCt  []byte
+	NameAlg string
+	ID      string
+}
+
+func (q *Queries) UpdateAlbumName(ctx context.Context, arg UpdateAlbumNameParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAlbumName, arg.NameCt, arg.NameAlg, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertAlbumItem = `-- name: UpsertAlbumItem :exec

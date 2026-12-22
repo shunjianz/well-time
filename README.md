@@ -66,7 +66,7 @@ make check         # up → migrate-up → test → build
       客户端多选删除/二次确认/回收站页、解锁会话（恢复码 → MK → LK）、缩略图解密缓存、原图下载校验；
       验收：3000 张首备与翻页不重不漏、断点续传、秒传、换机恢复码全量拉回、Live Photo/RAW 一字节不差
 
-## 已接入的接口（Phase 0-6）
+## 已接入的接口（Phase 1-1）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -90,6 +90,16 @@ make check         # up → migrate-up → test → build
 | POST | `/v1/library/assets:restore` | 从回收站恢复（回到原来那一天；下发 `op='upsert'`） |
 | POST | `/v1/library/assets:purge` | 清空回收站（只接受已在回收站的素材，入队 `purge_asset`） |
 | GET | `/v1/library/trash` | 回收站列表（键集分页；每条带 `purgeAfter` 与 `daysLeft`） |
+| POST | `/v1/albums` | 建册（客户端生成 albumId；同一事务写 owner 成员 + AK 信封） |
+| GET | `/v1/albums?scope=created\|joined` | 相册列表（回收站里的不出现） |
+| GET | `/v1/albums/{id}` | 相册详情（含本人 AK 信封） |
+| PATCH | `/v1/albums/{id}` | 改名（重加密相册名，AK 与 epoch 不变） |
+| GET | `/v1/albums/{id}/items` | 相册内时间线（宫格同源，`groupBy=day`） |
+| POST | `/v1/albums/{id}/items:batch` | 加入相册（≤100，每条带 `wrappedFk`） |
+| POST | `/v1/albums/{id}/items:remove` | 移出相册（只删引用） |
+| POST | `/v1/albums/{id}/trash` | 删册进回收站（30 天；作废分享链接） |
+| POST | `/v1/albums/{id}/restore` | 恢复相册（链接不恢复） |
+| POST | `/v1/albums/{id}/purge` | 彻底删册（入队 `purge_album`） |
 
 本地联调（`WT_ENV=dev` 且 `WT_DEV_SMS_FIXED_CODE` 已配置时使用固定验证码）：
 
@@ -144,6 +154,7 @@ curl localhost:8080/v1/keys/me -H "Authorization: Bearer $ACCESS"
 
 ```bash
 bash /tmp/wt-trash-smoke.sh    # 删除/回收站/恢复/清空/worker/墓碑/入参校验
+bash /tmp/wt-albums-smoke.sh   # 建册/加入/删册(照片与用量不变)/恢复/清空
 # 客户端纯 Dart 部分（无需 Flutter，靠系统 libsodium）：
 cd apps/mobile && dart analyze lib/core test && dart test
 ```
@@ -166,6 +177,10 @@ cd apps/mobile && dart analyze lib/core test && dart test
 - 解锁会话只在内存里持有 `MK`/`LK`，5 分钟无操作自动锁定；锁定期间宫格画占位块并引导到解锁页。
 - 宫格缩略图来自解密后的内存 LRU（240 张），切后台/锁定即清空；Live Photo 动态部分与 RAW 在查看器里
   证明"字节完整"，播放器随视频模块接入。
-- 主动作（从手机添加照片、清理向导、相册入口）不在本轮范围。
+- 相册是**容器不是所有权**：`album_items` 只存引用 + 用 `AK_epoch` 包裹的 `FK`；删册只删引用，照片与
+  `used_bytes` 都不动；相册回收站 30 天（素材 60 天），恢复时引用回来但已作废的分享链接不恢复。
+- 成员邀请、`AK` 轮换、故事与分享不在本轮范围：`album_members` / `album_key_envelopes` 已按
+  「成员 × epoch」形状写入，下一轮直接接邀请与信封广播。
+- 主动作（从手机添加照片、清理向导）不在本轮范围。
 
 规约：提交信息用 Conventional Commits；接口变更先改 `server/openapi.yaml` 再改实现；实现与架构冲突时改代码或提 PR 改架构，不允许「代码自成一套」。

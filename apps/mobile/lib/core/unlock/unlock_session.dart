@@ -142,10 +142,20 @@ class UnlockSession {
   /// 不对外返回 `LK` 的引用：调用方只能在回调里同步/异步使用，用完即弃，
   /// 避免库钥匙被某个长生命周期对象顺手存下来。
   Future<T> withLibraryKey<T>(Future<T> Function(Uint8List libraryKey) action) {
+    final lk = _requireLibraryKey();
+    return action(lk);
+  }
+
+  /// 同步版本：AEAD 加解密本身是同步的，用异步桥接会把内部异常吞成 "failed"。
+  T withLibraryKeySync<T>(T Function(Uint8List libraryKey) action) {
+    return action(_requireLibraryKey());
+  }
+
+  Uint8List _requireLibraryKey() {
     final lk = _lk;
     if (lk == null) throw const LockedException();
     touch();
-    return action(lk);
+    return lk;
   }
 
   /// 手动锁定（切后台、退出登录、超时）。

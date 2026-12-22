@@ -374,6 +374,265 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '412': { $ref: '#/components/responses/Error' }
+  /albums:
+    post:
+      summary: 建册（客户端生成 albumId；同一事务写入 owner 成员与 AK 信封）
+      description: |
+        建册即生成 `AK_epoch=1`：`akWrapped` 是 owner 自己的 AK 信封（本阶段用本人 `LK` 包裹，
+        `alg=xchacha20p1305-lk-1`；成员邀请轮次改用成员 UK 公钥的 ECIES，按 epoch 多行）。
+        `nameCt` 是相册名密文（`xchacha20p1305-1`），服务端只见密文。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AlbumCreate' }
+      responses:
+        '200':
+          description: 建好的相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+    get:
+      summary: 相册列表（我创建的 / 我加入的）
+      description: 只返回 `state='active'` 的相册；回收站里的册子不出现在列表里。
+      parameters:
+        - name: scope
+          in: query
+          schema: { type: string, enum: [created, joined], default: created }
+      responses:
+        '200':
+          description: 相册列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 相册详情（含本人 AK 信封）
+      responses:
+        '200':
+          description: 相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    patch:
+      summary: 改名（重加密相册名，AK 与 epoch 不变）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nameCt]
+              properties:
+                nameCt: { type: string, format: byte }
+                nameAlg: { type: string, default: xchacha20p1305-1 }
+      responses:
+        '200':
+          description: 相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/items:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 相册内时间线（宫格同源）
+      description: 排序键与云图库一致（拍摄时间倒序 + assetId 倒序）；`groupBy=day` 时带整天口径的日分桶。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+        - name: groupBy
+          in: query
+          schema: { type: string, enum: [day] }
+      responses:
+        '200':
+          description: 一页条目
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumItemsPage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/items:batch:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 加入相册（≤100，幂等）
+      description: |
+        每条要带 `wrappedFk`：素材 `FK` 用本册当前 `AK_epoch` 包裹（AAD 含 albumId/assetId/epoch）。
+        没有 `wrappedFk` 说明客户端没解锁，应该先解锁再加册——服务端不做"先加后补"。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items]
+              properties:
+                items:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    required: [assetId, wrappedFk]
+                    properties:
+                      assetId: { $ref: '#/components/schemas/ResourceId' }
+                      wrappedFk: { type: string, format: byte }
+      responses:
+        '200':
+          description: 加入结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      added: { type: integer }
+                      skipped:
+                        type: array
+                        items: { $ref: '#/components/schemas/ResourceId' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/items:remove:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 移出相册（只删引用，素材与配额不动）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetIdBatch' }
+      responses:
+        '200':
+          description: 移出结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      removed: { type: integer }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/trash:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 删册进回收站（30 天；照片与配额不动，分享链接立即作废）
+      responses:
+        '200':
+          description: 相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/restore:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 恢复相册（引用回来；已作废的分享链接不恢复）
+      responses:
+        '200':
+          description: 相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/purge:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 彻底删除相册（只接受已在回收站的；入队 purge_album）
+      responses:
+        '200':
+          description: 已入队
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      queued: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
   /library/assets:
     get:
       summary: 云图库宫格分页（按天分组 / 按来源与设备筛选）
@@ -1204,6 +1463,26 @@ components:
           $ref: '#/components/schemas/Timestamp'
         updatedAt:
           $ref: '#/components/schemas/Timestamp'
+        nameAlg:
+          type: string
+          description: 相册名密文算法（默认 xchacha20p1305-1）。
+        role:
+          type: string
+          enum: [owner, upload, view]
+          description: 调用者在本册的角色（列表/详情才有）。
+        akWrapped:
+          type: string
+          format: byte
+          description: 调用者自己在本 epoch 的 AK 信封。
+        akAlg:
+          type: string
+        trashedAt:
+          $ref: '#/components/schemas/Timestamp'
+        purgeAfter:
+          $ref: '#/components/schemas/Timestamp'
+        daysLeft:
+          type: integer
+          description: 回收站剩余天数（相册 30 天）。
     AlbumMember:
       type: object
       required: [userId, role, state, joinedEpoch]
@@ -1409,6 +1688,62 @@ components:
         items:
           type: array
           items: { $ref: '#/components/schemas/TrashedItem' }
+        totalCount: { type: integer, format: int64 }
+        nextCursor: { type: string }
+        hasMore: { type: boolean }
+
+    AlbumCreate:
+      type: object
+      required: [albumId, nameCt, akWrapped]
+      properties:
+        albumId: { $ref: '#/components/schemas/ResourceId' }
+        nameCt: { type: string, format: byte }
+        nameAlg: { type: string, default: xchacha20p1305-1 }
+        akWrapped: { type: string, format: byte }
+        akAlg:
+          type: string
+          default: xchacha20p1305-lk-1
+          enum: [xchacha20p1305-lk-1, ecies-x25519-hkdf-1, x25519-xsalsa20poly1305-seal-1]
+        historyPolicy: { type: string, enum: [full, from_join], default: full }
+        accessMode: { type: string, enum: [members, members_and_password], default: members }
+
+    AlbumItemView:
+      type: object
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        addedAt: { type: string, format: date-time }
+        keyEpoch: { type: integer }
+        storyId: { $ref: '#/components/schemas/ResourceId' }
+        wrappedFk: { type: string, format: byte, description: 用该条目 keyEpoch 的 AK 包裹的 FK。 }
+        mediaType: { type: string, enum: [photo, video] }
+        source: { type: string }
+        deviceId: { $ref: '#/components/schemas/ResourceId' }
+        takenAt: { type: string, format: date-time }
+        takenDay: { type: string }
+        dedupeTag: { type: string }
+        hashAlg: { type: string }
+        verifyState: { type: string, enum: [pending, verified, mismatch] }
+        backedUp: { type: boolean }
+        ciphertextSize: { type: integer, format: int64 }
+        width: { type: integer }
+        height: { type: integer }
+        durationMs: { type: integer }
+        variants:
+          type: array
+          items: { type: string }
+        resourceRoles:
+          type: array
+          items: { type: string }
+
+    AlbumItemsPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/AlbumItemView' }
+        groups:
+          type: array
+          items: { $ref: '#/components/schemas/DayGroup' }
         totalCount: { type: integer, format: int64 }
         nextCursor: { type: string }
         hasMore: { type: boolean }

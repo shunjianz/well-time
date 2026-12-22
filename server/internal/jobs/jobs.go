@@ -27,6 +27,9 @@ import (
 const (
 	KindVerifyAsset = "verify_asset"
 	KindPurgeAsset  = "purge_asset"
+	// KindPurgeAlbum 是相册回收站到期（或手动清空）后的彻底删除：只删相册行与引用，
+	// 素材、对象与配额一概不动（§8.10：删相册不释放任何字节）。
+	KindPurgeAlbum = "purge_album"
 )
 
 // MaxAttempts 是任务的最大尝试次数。
@@ -112,6 +115,14 @@ func (r *Runner) handle(ctx context.Context, j dbgen.Jobs) error {
 			return fmt.Errorf("payload 解析失败: %w", err)
 		}
 		return r.PurgeAsset(ctx, p.AssetID, p.LibraryID)
+	case KindPurgeAlbum:
+		var p struct {
+			AlbumID string `json:"albumId"`
+		}
+		if err := json.Unmarshal(j.Payload, &p); err != nil {
+			return fmt.Errorf("payload 解析失败: %w", err)
+		}
+		return r.PurgeAlbum(ctx, p.AlbumID)
 	default:
 		// 未知任务不重试，直接当成功丢弃：避免不认识的 kind 把队列堵死
 		slog.Warn("未知任务类型，已跳过", slog.String("kind", j.Kind))
@@ -304,6 +315,21 @@ func (r *Runner) EnqueuePurge(ctx context.Context, assetID, libraryID string) er
 	return EnqueuePurge(ctx, r.q, assetID, libraryID)
 }
 
+// PurgeAlbum 彻底删除一个相册（回收站到期或手动清空）。
+//
+// 素材不动：`album_items` 与成员/信封随 `albums` 行级联删除，云图库里的照片、
+// 对象与 `used_bytes` 完全不受影响（§8.10 的口径）。
+func (r *Runner) PurgeAlbum(ctx context.Context, albumID string) error {
+	rows, err := r.q.DeleteAlbumRow(ctx, albumID)
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return nil // 已经不在了，任务收敛
+	}
+	return nil
+}
+
 // EnqueueDuePurges 扫描回收站到期素材并入队（供 worker 的定时任务调用）。
 func (r *Runner) EnqueueDuePurges(ctx context.Context, limit int32) (int, error) {
 	due, err := r.q.ListDuePurgeAssets(ctx, limit)
@@ -312,6 +338,27 @@ func (r *Runner) EnqueueDuePurges(ctx context.Context, limit int32) (int, error)
 	}
 	for _, a := range due {
 		if err := r.EnqueuePurge(ctx, a.ID, a.LibraryID); err != nil {
+			return 0, err
+		}
+	}
+	return len(due), nil
+}
+
+// EnqueueDueAlbumPurges 扫描回收站到期相册并入队（相册 30 天）。
+func (r *Runner) EnqueueDueAlbumPurges(ctx context.Context, limit int32) (int, error) {
+	due, err := r.q.ListDuePurgeAlbums(ctx, limit)
+	if err != nil {
+		return 0, err
+	}
+	for _, a := range due {
+		payload, err := json.Marshal(map[string]string{"albumId": a.ID})
+		if err != nil {
+			return 0, err
+		}
+		if _, err := r.q.EnqueueJob(ctx, dbgen.EnqueueJobParams{
+			Kind: KindPurgeAlbum, Payload: payload,
+			RunAfter: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		}); err != nil {
 			return 0, err
 		}
 	}

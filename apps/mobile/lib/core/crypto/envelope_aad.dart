@@ -34,6 +34,10 @@ class EnvelopeAad {
       _build('ak', [albumId, epoch.toString(), userId]);
 
   /// `item\x00<albumId>\x00<assetId>\x00<epoch>`
+  /// 相册名密文：`album-name\0albumId\0epoch`（名字不能被搬到别的册子里用）。
+  static Uint8List albumName(String albumId, int epoch) =>
+      _build('album-name', [albumId, '$epoch']);
+
   static Uint8List albumItem(String albumId, String assetId, int epoch) =>
       _build('item', [albumId, assetId, epoch.toString()]);
 

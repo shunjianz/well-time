@@ -74,7 +74,7 @@ func run() error {
 	}
 
 	logger.Info("worker 已启动", slog.String("env", string(cfg.Env)),
-		slog.String("registered_jobs", "verify_asset,purge_asset"))
+		slog.String("registered_jobs", "verify_asset,purge_asset,purge_album"))
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()
 	for {
@@ -85,6 +85,10 @@ func run() error {
 		case <-ticker.C:
 			if _, err := runner.EnqueueDuePurges(ctx, 50); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Error("扫描到期素材失败", slog.String("err", err.Error()))
+			}
+			// 相册回收站 30 天（素材 60 天），到期只删相册行与引用。
+			if _, err := runner.EnqueueDueAlbumPurges(ctx, 50); err != nil && !errors.Is(err, context.Canceled) {
+				logger.Error("扫描到期相册失败", slog.String("err", err.Error()))
 			}
 			if _, err := runner.RunBatch(ctx, 50); err != nil && !errors.Is(err, context.Canceled) {
 				logger.Error("执行任务失败", slog.String("err", err.Error()))

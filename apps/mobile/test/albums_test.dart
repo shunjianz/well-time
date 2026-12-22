@@ -1,0 +1,350 @@
+import 'dart:ffi';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sodium_libs/sodium_libs.dart';
+import 'package:weiweishiguang/core/albums/album_crypto.dart';
+import 'package:weiweishiguang/core/albums/api.dart';
+import 'package:weiweishiguang/core/albums/controller.dart';
+import 'package:weiweishiguang/core/albums/models.dart';
+import 'package:weiweishiguang/core/crypto/envelope_aad.dart';
+import 'package:weiweishiguang/core/crypto/kdf.dart';
+import 'package:weiweishiguang/core/crypto/mk_unseal.dart';
+import 'package:weiweishiguang/core/download/downloader.dart' show DecryptException;
+import 'package:weiweishiguang/core/unlock/unlock_session.dart';
+
+/// 相册容器与引用（Phase 1-1）。
+///
+/// 密钥覆盖面：`AK` 的信封用**真 libsodium** 加解密；`wrappedFk` 与相册名同样走真 AEAD。
+/// 因此这里验证的是"成员看不到 AK 就解不开相册内容"这条边界，而不是假实现的自洽。
+void main() {
+  late Sodium sodium;
+  late UnlockSession session;
+  late AlbumCrypto crypto;
+
+  const userId = 'U1SERAAAAAAAAAAA';
+  const libraryId = 'L1BRARYAAAAAAAAA';
+
+  setUpAll(() async {
+    sodium = await _initSodium();
+  });
+
+  setUp(() {
+    final entropy = Uint8List.fromList(
+      List<int>.generate(32, (i) => (i * 5 + 1) & 0xff),
+    );
+    final mk = Uint8List.fromList(
+      List<int>.generate(32, (i) => (i * 9 + 2) & 0xff),
+    );
+    final lk = Uint8List.fromList(
+      List<int>.generate(32, (i) => (i * 3 + 7) & 0xff),
+    );
+    session = UnlockSession(
+      sodium: sodium,
+      autoLockAfter: const Duration(minutes: 5),
+    );
+    session.unlockWithRecoveryCode(
+      entropy: entropy,
+      userId: userId,
+      libraryId: libraryId,
+      mkEnvelope: _seal(
+        sodium,
+        key: hkdfSha256(ikm: entropy, info: kdfInfo(kInfoKekRecovery), length: 32),
+        plain: mk,
+        aad: EnvelopeAad.mkEnvelope(userId, kMkKdfIdRecovery),
+      ),
+      lkWrapped: _seal(
+        sodium,
+        key: mk,
+        plain: lk,
+        aad: EnvelopeAad.libraryKey(userId, libraryId),
+      ),
+    );
+    crypto = AlbumCrypto(sodium: sodium, session: session);
+  });
+
+  test('建册：AK 信封能被本人打开，名字能原样解回', () {
+    const albumId = 'ALBUMAAAAAAAAAAA';
+    final material = crypto.createAlbumKeys(albumId: albumId, name: '2026 年的秋天');
+
+    expect(material.ak.length, 32);
+    expect(material.akWrapped, isNotEmpty);
+    expect(material.nameCt, isNotEmpty);
+    expect(material.nameCt.contains('2026'), isFalse, reason: '名字必须是密文');
+
+    final opened = crypto.openAlbumKey(
+      albumId: albumId,
+      epoch: 1,
+      akWrappedBase64: material.akWrapped,
+    );
+    expect(opened, equals(material.ak));
+
+    final name = crypto.decryptName(
+      albumId: albumId,
+      epoch: 1,
+      nameCtBase64: material.nameCt,
+      ak: opened,
+    );
+    expect(name, '2026 年的秋天');
+  });
+
+  test('名字与信封都绑定 albumId：搬到别的相册就解不开', () {
+    const albumId = 'ALBUMAAAAAAAAAAA';
+    const otherId = 'ALBUMBBBBBBBBBBB';
+    final material = crypto.createAlbumKeys(albumId: albumId, name: '秋天');
+    final ak = crypto.openAlbumKey(
+      albumId: albumId,
+      epoch: 1,
+      akWrappedBase64: material.akWrapped,
+    );
+
+    expect(
+      crypto.decryptName(
+        albumId: otherId,
+        epoch: 1,
+        nameCtBase64: material.nameCt,
+        ak: ak,
+      ),
+      '',
+      reason: 'AAD 里带了 albumId，换册解出来必须是空而不是乱码',
+    );
+    expect(
+      () => crypto.openAlbumKey(
+        albumId: otherId,
+        epoch: 1,
+        akWrappedBase64: material.akWrapped,
+      ),
+      throwsA(isA<DecryptException>()),
+    );
+  });
+
+  test('wrappedFk：包裹的是 FK，AAD 绑定 albumId/assetId/epoch', () {
+    const albumId = 'ALBUMAAAAAAAAAAA';
+    const assetId = 'ASSETAAAAAAAAAAA';
+    final material = crypto.createAlbumKeys(albumId: albumId, name: '册子');
+    final ak = material.ak;
+    final fk = Uint8List.fromList(List<int>.generate(32, (i) => i + 1));
+
+    final wrapped = crypto.wrapFk(
+      albumId: albumId,
+      assetId: assetId,
+      epoch: 1,
+      fk: fk,
+      ak: ak,
+    );
+    expect(wrapped.contains('AQID'), isFalse, reason: 'FK 不能以明文出现在条目里');
+
+    final opened = crypto.unwrapFk(
+      albumId: albumId,
+      assetId: assetId,
+      epoch: 1,
+      wrappedFkBase64: wrapped,
+      ak: ak,
+    );
+    expect(opened, equals(fk));
+
+    // 换一张素材 ID 就解不开（防止把条目搬到别的素材上用）
+    expect(
+      () => crypto.unwrapFk(
+        albumId: albumId,
+        assetId: 'ASSETBBBBBBBBBBB',
+        epoch: 1,
+        wrappedFkBase64: wrapped,
+        ak: ak,
+      ),
+      throwsA(isA<DecryptException>()),
+    );
+    // 换 epoch 也解不开（后续 AK 轮换的隔离基础）
+    expect(
+      () => crypto.unwrapFk(
+        albumId: albumId,
+        assetId: assetId,
+        epoch: 2,
+        wrappedFkBase64: wrapped,
+        ak: ak,
+      ),
+      throwsA(isA<DecryptException>()),
+    );
+  });
+
+  test('锁上之后：建册、进册、包裹 FK 一律拒绝', () {
+    session.lock();
+    expect(
+      () => crypto.createAlbumKeys(albumId: 'ALBUMAAAAAAAAAAA', name: 'x'),
+      throwsA(isA<LockedException>()),
+    );
+    expect(
+      () => crypto.openAlbumKey(
+        albumId: 'ALBUMAAAAAAAAAAA',
+        epoch: 1,
+        akWrappedBase64: 'AAAAAAAA',
+      ),
+      throwsA(isA<LockedException>()),
+    );
+  });
+
+  test('列表两栏：建册进「我创建的」，删册后从列表消失，恢复后回来', () async {
+    final api = _FakeAlbumsApi();
+    final controller = AlbumsController(
+      api: api,
+      crypto: crypto,
+      albumIdFactory: () => 'ALBUM${api.nextId++}AAAA'.padRight(16, 'A'),
+    );
+    var notified = 0;
+    controller.addListener(() => notified++);
+
+    await controller.load();
+    expect(controller.created.length, 1);
+    expect(controller.joined, isEmpty);
+
+    final created = await controller.create('旅行');
+    expect(created, isNotNull);
+    expect(controller.created.length, 2);
+    expect(controller.nameOf(controller.created.first), '旅行');
+
+    final first = controller.created.first;
+    expect(await controller.trash(first.albumId), isTrue);
+    expect(controller.created.length, 1);
+
+    expect(await controller.restore(first.albumId), isTrue);
+    expect(controller.created.length, 2);
+    expect(notified, greaterThan(3));
+  });
+
+  test('建册失败口径：空名字不请求网络，未解锁提示解锁', () async {
+    final api = _FakeAlbumsApi();
+    final controller = AlbumsController(
+      api: api,
+      crypto: crypto,
+      albumIdFactory: () => 'ALBUMZZZZZZZZZZZ',
+    );
+    expect(await controller.create('   '), isNull);
+    expect(controller.error, '相册名不能为空');
+    expect(api.createCalls, 0);
+
+    session.lock();
+    expect(await controller.create('旅行'), isNull);
+    expect(controller.error, '解锁后才能创建相册');
+    expect(api.createCalls, 0);
+  });
+}
+
+/// 假相册接口：内存里维护一个相册。
+class _FakeAlbumsApi implements AlbumsApi {
+  final List<Album> _albums = <Album>[
+    const Album(
+      albumId: 'ALBUMSEEDAAAAAAA',
+      nameCt: 'c2VlZA==',
+      nameAlg: 'xchacha20p1305-1',
+      keyEpoch: 1,
+      role: 'owner',
+      itemCount: 3,
+      memberCount: 1,
+      state: 'active',
+    ),
+  ];
+
+  int createCalls = 0;
+  int nextId = 1;
+
+  @override
+  Future<Album> create({
+    required String albumId,
+    required String nameCt,
+    required String akWrapped,
+    String nameAlg = 'xchacha20p1305-1',
+    String akAlg = 'xchacha20p1305-lk-1',
+  }) async {
+    createCalls++;
+    final album = Album(
+      albumId: albumId,
+      nameCt: nameCt,
+      nameAlg: nameAlg,
+      keyEpoch: 1,
+      role: 'owner',
+      itemCount: 0,
+      memberCount: 1,
+      state: 'active',
+      akWrapped: akWrapped,
+      akAlg: akAlg,
+    );
+    _albums.insert(0, album);
+    return album;
+  }
+
+  @override
+  Future<List<Album>> list(String scope) async => scope == 'created'
+      ? _albums.where((a) => a.state == 'active').toList(growable: false)
+      : const <Album>[];
+
+  @override
+  Future<Album> detail(String albumId) async =>
+      _albums.firstWhere((a) => a.albumId == albumId);
+
+  @override
+  Future<AlbumItemsPage> items(
+    String albumId, {
+    String? cursor,
+    int limit = 60,
+    bool groupByDay = true,
+  }) async => const AlbumItemsPage();
+
+  @override
+  Future<int> addItems(String albumId, List<AlbumItemRequest> items) async =>
+      items.length;
+
+  @override
+  Future<int> removeItems(String albumId, List<String> assetIds) async =>
+      assetIds.length;
+
+  @override
+  Future<Album> trash(String albumId) async {
+    final index = _albums.indexWhere((a) => a.albumId == albumId);
+    final next = _albums[index].copyWith(state: 'trashed', daysLeft: 30);
+    _albums[index] = next;
+    return next;
+  }
+
+  @override
+  Future<Album> restore(String albumId) async {
+    final index = _albums.indexWhere((a) => a.albumId == albumId);
+    final next = _albums[index].copyWith(state: 'active');
+    _albums[index] = next;
+    return next;
+  }
+
+  @override
+  Future<void> purge(String albumId) async {
+    _albums.removeWhere((a) => a.albumId == albumId);
+  }
+}
+
+Future<Sodium> _initSodium() {
+  final override = Platform.environment['WT_LIBSODIUM'];
+  final name = override == null || override.isEmpty ? 'libsodium.so' : override;
+  return SodiumInit.init(() => DynamicLibrary.open(name));
+}
+
+Uint8List _seal(
+  Sodium sodium, {
+  required Uint8List key,
+  required Uint8List plain,
+  required Uint8List aad,
+}) {
+  final nonce = Uint8List.fromList(
+    List<int>.generate(24, (i) => (i * 3 + 7) & 0xff),
+  );
+  final secureKey = sodium.secureCopy(key);
+  try {
+    final body = sodium.crypto.aeadXChaCha20Poly1305IETF.encrypt(
+      message: plain,
+      nonce: nonce,
+      key: secureKey,
+      additionalData: aad,
+    );
+    return Uint8List.fromList(<int>[...nonce, ...body]);
+  } finally {
+    secureKey.dispose();
+  }
+}

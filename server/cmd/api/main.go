@@ -19,6 +19,7 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/well-time/well-time/server/db/gen"
+	"github.com/well-time/well-time/server/internal/albums"
 	"github.com/well-time/well-time/server/internal/auth"
 	"github.com/well-time/well-time/server/internal/keys"
 	"github.com/well-time/well-time/server/internal/library"
@@ -143,6 +144,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	albumsSvc, err := albums.NewService(albums.Deps{Pool: pool, Queries: queries})
+	if err != nil {
+		return err
+	}
 	librarySvc, err := library.NewService(library.Deps{Pool: pool, Queries: queries})
 	if err != nil {
 		return err
@@ -172,6 +177,7 @@ func run() error {
 		keys.NewHTTP(keysSvc, authSvc.RequireUser).Routes(r)
 		upload.NewHTTP(uploadSvc, authSvc.RequireUser).Routes(r)
 		library.NewHTTP(librarySvc, authSvc.RequireUser).Routes(r)
+		albums.NewHTTP(albumsSvc, authSvc.RequireUser).Routes(r)
 		if localStore != nil {
 			upload.NewDevObjects(localStore).Routes(r)
 		}

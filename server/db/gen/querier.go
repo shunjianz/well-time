@@ -17,6 +17,7 @@ type Querier interface {
 	BumpLibrarySeq(ctx context.Context, id string) (int64, error)
 	CompleteUploadSession(ctx context.Context, arg CompleteUploadSessionParams) (int64, error)
 	ConsumeSMSCode(ctx context.Context, id int64) (int64, error)
+	CountActiveAlbumItems(ctx context.Context, albumID string) (int64, error)
 	CountActiveAssets(ctx context.Context, libraryID string) (int64, error)
 	CountActiveDevices(ctx context.Context, userID string) (int64, error)
 	CountAlbumItems(ctx context.Context, albumID string) (int64, error)
@@ -47,6 +48,7 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (Users, error)
 	CreateWechatIdentity(ctx context.Context, arg CreateWechatIdentityParams) error
 	DeleteAlbumItemsByAsset(ctx context.Context, assetID string) (int64, error)
+	DeleteAlbumRow(ctx context.Context, id string) (int64, error)
 	// 素材彻底删除（§8.10 删除顺序 ⑤）：必须先置分享快照 unavailable，再删对象，最后删行。
 	// 顺序由 internal/purge 保证；这里只提供单表操作，便于在同一个事务里串起来。
 	DeleteAssetFiles(ctx context.Context, assetID string) (int64, error)
@@ -61,6 +63,9 @@ type Querier interface {
 	EnqueueJob(ctx context.Context, arg EnqueueJobParams) (Jobs, error)
 	FinishJob(ctx context.Context, id int64) (int64, error)
 	GetAlbum(ctx context.Context, id string) (Albums, error)
+	// ---------------------------------------------------------------- 相册（Phase 1-1：owner 单成员）
+	// 只有活跃成员能看到相册本体（后续邀请轮次里同一查询即可支持多成员）。
+	GetAlbumForMember(ctx context.Context, arg GetAlbumForMemberParams) (GetAlbumForMemberRow, error)
 	GetAlbumMember(ctx context.Context, arg GetAlbumMemberParams) (AlbumMembers, error)
 	GetAsset(ctx context.Context, id string) (Assets, error)
 	GetAssetByDedupeTag(ctx context.Context, arg GetAssetByDedupeTagParams) (Assets, error)
@@ -114,9 +119,16 @@ type Querier interface {
 	ListActiveAssetIDsInLibrary(ctx context.Context, arg ListActiveAssetIDsInLibraryParams) ([]string, error)
 	ListActiveDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
 	ListAlbumItems(ctx context.Context, arg ListAlbumItemsParams) ([]AlbumItems, error)
+	// 相册内时间线（宫格同样用它）：排序键与云图库一致，素材被删后行由 worker 清掉。
+	ListAlbumItemsWithAssets(ctx context.Context, arg ListAlbumItemsWithAssetsParams) ([]ListAlbumItemsWithAssetsRow, error)
 	// 只返回 epoch >= joined_epoch 的信封（P1-7）。
 	ListAlbumKeyEnvelopesForUser(ctx context.Context, arg ListAlbumKeyEnvelopesForUserParams) ([]AlbumKeyEnvelopes, error)
+	// 列表页一次取回多册的信封（避免每册一次往返）；调用方取每册最大 epoch。
+	ListAlbumKeyEnvelopesForUserByAlbums(ctx context.Context, arg ListAlbumKeyEnvelopesForUserByAlbumsParams) ([]AlbumKeyEnvelopes, error)
 	ListAlbumMembers(ctx context.Context, albumID string) ([]AlbumMembers, error)
+	// 「我创建的 / 我加入的」两栏：按角色切分，回收站与已删除的不出现。
+	// item_count 直接取列（写入时在同一事务里重算），避免列表页每行一次子查询。
+	ListAlbumsForUser(ctx context.Context, arg ListAlbumsForUserParams) ([]ListAlbumsForUserRow, error)
 	ListAssetFiles(ctx context.Context, assetID string) ([]AssetFiles, error)
 	ListAssetFilesForAssets(ctx context.Context, assetIds []string) ([]AssetFiles, error)
 	ListAssetResources(ctx context.Context, assetID string) ([]AssetResources, error)
@@ -129,6 +141,7 @@ type Querier interface {
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
 	ListCompletedSessionsByAsset(ctx context.Context, arg ListCompletedSessionsByAssetParams) ([]UploadSessions, error)
 	ListDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
+	ListDuePurgeAlbums(ctx context.Context, rowLimit int32) ([]Albums, error)
 	ListDuePurgeAssets(ctx context.Context, limit int32) ([]Assets, error)
 	ListIdentitiesByUser(ctx context.Context, userID string) ([]AccountIdentities, error)
 	ListLibraryAssets(ctx context.Context, arg ListLibraryAssetsParams) ([]Assets, error)
@@ -144,6 +157,8 @@ type Querier interface {
 	ListLibraryAssetsPage(ctx context.Context, arg ListLibraryAssetsPageParams) ([]ListLibraryAssetsPageRow, error)
 	// 筛选页的"按设备"列表：只用 source_device_id（本机安装标识），不碰任何硬件序列号（§6.6）。
 	ListLibraryDevices(ctx context.Context, libraryID string) ([]ListLibraryDevicesRow, error)
+	// 加入相册前的一次性归属校验：只返回"本库 + active + 未入册"的素材。
+	ListLinkedAssetIDs(ctx context.Context, arg ListLinkedAssetIDsParams) ([]string, error)
 	// 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 	ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error)
 	// 物理对象 key 由 (uid, assetId, role, variant) 决定，按会话反查即可，不依赖字符串拼接。
@@ -159,9 +174,13 @@ type Querier interface {
 	// 取待跑任务：到点的 pending，或锁定已过期的 running。
 	PickJobs(ctx context.Context, limit int32) ([]Jobs, error)
 	RecordShareLinkHit(ctx context.Context, id string) error
+	RemoveAlbumItem(ctx context.Context, arg RemoveAlbumItemParams) (int64, error)
+	RestoreAlbum(ctx context.Context, id string) (int64, error)
 	RestoreAssets(ctx context.Context, arg RestoreAssetsParams) (int64, error)
 	// 失败重试：3 次以内回到 pending（按指数退避），超过则 failed 并留给告警。
 	RetryJob(ctx context.Context, arg RetryJobParams) (int64, error)
+	// 删册即作废该册所有分享链接（§8.12）：恢复相册不恢复链接，撤销是单向的。
+	RevokeAlbumShareLinks(ctx context.Context, albumID string) (int64, error)
 	RevokeAllDevices(ctx context.Context, userID string) (int64, error)
 	// 吊销时保留 refresh_token_hash：刷新请求才能被识别成"设备已吊销"（DEVICE_REVOKED），
 	// 而不是笼统的 AUTH_INVALID。哈希本身不可反推出令牌。
@@ -170,13 +189,17 @@ type Querier interface {
 	SetAssetFavorite(ctx context.Context, arg SetAssetFavoriteParams) (int64, error)
 	SetAssetVerifyState(ctx context.Context, arg SetAssetVerifyStateParams) (int64, error)
 	SoftDeleteStory(ctx context.Context, arg SoftDeleteStoryParams) (int64, error)
+	// 条目增删后在同一事务里重算引用数（相册不计配额，§8.10）。
+	SyncAlbumItemCount(ctx context.Context, id string) (int64, error)
 	TouchDevice(ctx context.Context, id string) error
 	TouchIdentity(ctx context.Context, arg TouchIdentityParams) error
+	TrashAlbum(ctx context.Context, arg TrashAlbumParams) (int64, error)
 	// 素材回收站（§8.10）：素材 60 天、相册 30 天。
 	//
 	// 入回收站只改 state，**不释放字节**：used_bytes 由 purge 时扣减，容量页的「回收站占用」
 	// 与库里真实占用一致（用户看到的是"还能清出多少"，不是"已经省了多少"）。
 	TrashAssets(ctx context.Context, arg TrashAssetsParams) (int64, error)
+	UpdateAlbumName(ctx context.Context, arg UpdateAlbumNameParams) (int64, error)
 	UpdateDeviceRefreshHash(ctx context.Context, arg UpdateDeviceRefreshHashParams) (int64, error)
 	// 只允许改 title_ct / note_ct / story_date（§7.3 #56）；key_epoch 随 rekey 由服务端重封后更新。
 	UpdateStoryText(ctx context.Context, arg UpdateStoryTextParams) (int64, error)
