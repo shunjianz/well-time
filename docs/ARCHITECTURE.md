@@ -2,14 +2,15 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 | v1.3（MVP 定稿基线。v1.1：产品定位、应用锁、私密相册、分享链接；v1.2：**云图库与相册分离，素材归属改为云图库，相册只持引用**；v1.3：**应用定名「娓娓时光」+ 新增本地资源快速清理（客户端）**） |
+| 版本 | v1.3（MVP 定稿基线。v1.1：产品定位、应用锁、私密相册、分享链接；v1.2：**云图库与相册分离，素材归属改为云图库，相册只持引用**；v1.3：**应用定名「娓娓时光」+ 新增本地资源快速清理（客户端）**；同日修订：**域名定为 `well-time.com`，R24 口径修正**） |
 | 日期 | 2026-12-22 |
 | 作者 | 架构师 |
 | 适用范围 | 从零到首个可上线版本，含后续演进预留 |
 | 状态 | 待评审 → 评审通过后作为唯一事实来源（Single Source of Truth） |
 | 产品名（面向用户） | **娓娓时光**（App 名称、分享页标题与页脚、应用锁页、通知、关于页统一使用此名） |
-| 内部代号 | `well-time`（仓库名、模块名、对象桶前缀继续使用，**不出现在任何用户可见界面**） |
-| 客户端标识 | iOS Bundle ID 与 Android `applicationId` 均为 `com.weiweishiguang.app`（双端同标识，便于统一分发与统计） |
+| 内部代号 | `well-time`（仓库名、模块名、对象桶前缀、域名继续使用；**不得出现在任何界面文案**，域名/URL/邮箱除外，见 §2.4） |
+| 客户端标识 | iOS Bundle ID 与 Android `applicationId` 均为 `com.weiweishiguang.app`（双端同标识，便于统一分发与统计）；深链 Scheme `weiweisiguang://` |
+| 服务域名 | `api.well-time.com`（接口）、`share.well-time.com`（只读分享页，`/s/{linkId}#k=…`）；Universal Link `applinks:share.well-time.com` |
 | 关联仓库 | `well-time`（Apache-2.0） |
 
 ---
@@ -146,8 +147,14 @@
 | 层 | 值 | 出现位置 | 约束 |
 | --- | --- | --- | --- |
 | 用户可见品牌 | **娓娓时光** | App 图标下名称、启动页、应用锁页、关于页、通知标题、权限申请文案、分享页 `<title>` 与页脚、邮件/短信签名 | 中文正字，不得写成"WellTime""WELLTIME""娓娓時光"（繁体另议） |
-| 技术标识 | `com.weiweishiguang.app`（双端同标识）；URL Scheme `weiweishiguang://`；Universal Link `applinks:share.weiweishiguang.app` | 打包、深链、App Store / 各安卓市场、推送证书 | 一旦上架不可更改，**必须在首个内测包前定稿** |
-| 内部代号 | `well-time`、`wt-`（仓库名、Go module、对象桶 `wt-originals`/`wt-audit`、任务名） | 代码、IaC、日志、监控 | **禁止出现在任何用户可见文本、通知、分享页、关于页、错误提示中**（红线 §12.3 R24） |
+| 技术标识 | 包标识 `com.weiweishiguang.app`（双端同标识）；URL Scheme `weiweisiguang://`；Universal Link `applinks:share.well-time.com`；接口域名 `api.well-time.com`；分享域名 `share.well-time.com` | 打包、深链、App Store / 各安卓市场、推送证书、服务端与分享页 | 一旦上架/上线不可更改，**必须在首个内测包前定稿**。包标识与域名主体**允许不一致**：包名跟品牌、域名用短域名（见下） |
+| 内部代号 | `well-time`、`wt-`（仓库名、Go module、对象桶 `wt-originals`/`wt-audit`、任务名、域名 `well-time.com`） | 代码、IaC、日志、监控、**域名与 URL** | **允许**出现在域名、URL、邮箱地址、包名等技术标识中；**禁止**出现在任何界面文案、通知文案、分享页标题/页脚、关于页、错误提示与客服话术里（红线 §12.3 R24） |
+
+**域名与品牌为什么可以不同主体**（一次说清，避免后续反复）：
+
+- 域名 `well-time.com` **已经确定且不可轻易变更**（备案、证书、Universal Link、历史链接全绑在上面）；品牌名「娓娓时光」是可演进的营销资产。二者解耦后，改品牌不影响已发出的分享链接。
+- **界面内只出现品牌**：分享页浏览器地址栏里会出现 `well-time.com`（这是 URL，不是文案），但页面内标题、页脚、按钮一律是「娓娓时光」。这条区别正是 R24 修正后的口径。
+- 深链 Scheme 采用 `weiweisiguang://`（产品确认值），与包名 `com.weiweishiguang.app` 的拼音拼写略有差异，**以本节为准，发布前不再变更**（Scheme 一旦被外部 App 或系统记住，改名的兼容成本高于收益）。
 
 **固定文案（评审时逐字核对，不允许各端自拟）**：
 
@@ -157,14 +164,17 @@
 | 应用锁页副标题 | 输入 6 位 PIN，或使用指纹 / 面容解锁 |
 | 分享页 `<title>` | 娓娓时光 · 一个只读相册分享 |
 | 分享页页脚 | 由娓娓时光用户分享 · 链接将在 {N} 天后失效 · 本页不收集访客身份 |
+| 分享链接示例 | `https://share.well-time.com/s/{linkId}#k={CK}`（**域名用 well-time，路径与 fragment 不变**；分享面板预览里只展示品牌与张数，不展示域名） |
+| 分享页被举报/失效页 | 这个分享已失效 · 娓娓时光不会保存访客信息（不显示"链接不存在/已撤销"的区分） |
 | 通知标题（备份完成） | 娓娓时光：{N} 张照片已安全备份 |
 | 通知正文（清理建议） | 已有 {X} GB 照片备份完成，可安全清理手机空间（点击查看） |
 | 相册权限申请 | 娓娓时光需要访问相册，以便备份你选择的照片。你可以只授权部分照片。 |
 | 通知权限申请 | 允许娓娓时光在你备份完成或清理建议生成时提醒你？ |
 | 关于页版本行 | 娓娓时光 v{version}（build {build}）· 端到端加密 · 我们看不到你的照片 |
-| 客服口径 | "请提供 16 位编号，我们不需要你上传照片或截图。"（不提内部代号） |
+| 关于页联系方式 | 客服邮箱 `support@well-time.com`（邮箱域名允许用 well-time，正文仍写「娓娓时光」） |
+| 客服口径 | "请提供 16 位编号，我们不需要你上传照片或截图。"（不提内部代号；如需给链接，只发 `share.well-time.com` 的分享链接，不发 `api.*`） |
 
-> 注：内部代号出现在**开发者可见**的崩溃符号、包名之外的技术字段里是可接受的（例如 S3 桶名），但**任何一次截图、录屏、通知、分享链接页面里都不能出现**——这类"内部代号泄漏"在评审时按 R24 直接拒。
+> 注：**域名不是文案**。`well-time.com` 会出现在浏览器的地址栏、系统分享面板的链接预览、邮件地址里——这些位置**允许**出现；但页面里写给人看的那几行字（标题、页脚、按钮、提示、错误）必须是「娓娓时光」。判断标准只有一句：**用户"读到"的地方用品牌，"系统解析"的地方用域名**。评审时按 R24（修正版）执行。
 
 ---
 
@@ -1040,7 +1050,7 @@ s3://wt-audit/...            # WORM，仅审计，无内容
 
 **统一约定**：
 
-- Base：`https://api.weiweishiguang.app/v1`
+- Base：`https://api.well-time.com/v1`
 - 认证：`Authorization: Bearer <accessToken>`（例外：注册/登录/KDF 参数，以及 `/s/*` 匿名链接接口——后者永不鉴权）
 - 响应：`{"ok":true,"data":…}` 或 `{"ok":false,"error":{"code":"…","message":"…","retryable":bool}}`
 - 幂等：所有写接口以客户端生成的 ID 作为幂等键；重复请求返回首次结果（`200` 而非 `409`）
@@ -1298,16 +1308,16 @@ POST /v1/albums/M2KXQ7T3ZP8VA9H4/share-links
 { "ok": true, "data": { "linkId": "7T3ZP8VA9H4M2KXQ", "expiresAt": "2026-12-29T09:00:00Z", "itemCount": 1 } }
 ```
 
-> **服务端不会（也不能）返回可打开的 URL**：`CK` 只在客户端，URL 由客户端拼成 `https://share.weiweishiguang.app/s/{linkId}#k={CK}` 后交给系统分享面板。服务端若返回过带 `#k=` 的字符串，说明 `CK` 已经过服务端——这是红线 §12.3 R16。有密码时 `pwdSalt` 随请求上送（用于访问页提示参数），`ckWrappedByPwd` 也一并提交，但服务端仍解不出 `CK`。
+> **服务端不会（也不能）返回可打开的 URL**：`CK` 只在客户端，URL 由客户端拼成 `https://share.well-time.com/s/{linkId}#k={CK}` 后交给系统分享面板。服务端若返回过带 `#k=` 的字符串，说明 `CK` 已经过服务端——这是红线 §12.3 R16。有密码时 `pwdSalt` 随请求上送（用于访问页提示参数），`ckWrappedByPwd` 也一并提交，但服务端仍解不出 `CK`。
 
 **⑧ 匿名取件（无需登录，无需 Authorization 头）**
 
 ```http
-GET https://api.weiweishiguang.app/v1/s/7T3ZP8VA9H4M2KXQ
+GET https://api.well-time.com/v1/s/7T3ZP8VA9H4M2KXQ
 → { "state": "active", "expiresAt": "…", "itemCount": 1, "needsPassword": false,
     "allowOriginal": false }
 
-GET https://api.weiweishiguang.app/v1/s/7T3ZP8VA9H4M2KXQ/items?cursor=
+GET https://api.well-time.com/v1/s/7T3ZP8VA9H4M2KXQ/items?cursor=
 → { "items": [ { "assetId": "9H4M2KXQ7T3ZP8VA", "variants": [
        { "variant": "preview", "wrappedFk": "base64…",
          "url": "https://cdn…?X-Amz-Expires=300&…", "expiresAt": "…" } ] } ],
@@ -1835,8 +1845,8 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
  ├─ 生成 CK（32B CSPRNG，每条链接一把）
  ├─ 对每个选中条目的每个变体：wrapped_fk = AEAD(CK, FK, aad = linkId‖assetId‖variant)
  │    （AAD 绑定三元组：把 A 链接的包裹挪到 B 链接会解封失败）
- ├─ 无密码：URL = https://share.weiweishiguang.app/s/{linkId}#k={CK}
- └─ 有密码：URL = https://share.weiweishiguang.app/s/{linkId}#p={pwdSalt}&kdf=argon2id-64m-t3
+ ├─ 无密码：URL = https://share.well-time.com/s/{linkId}#k={CK}
+ └─ 有密码：URL = https://share.well-time.com/s/{linkId}#p={pwdSalt}&kdf=argon2id-64m-t3
               CK 由 KEK_link 包裹后存服务端（ck_wrapped_by_pwd），fragment 里不含 CK
 
 服务端只存：share_links 行（元信息、有效期、状态）+ share_link_items 行（wrapped_fk）
@@ -1874,7 +1884,7 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
 
 - **不加水印**：水印改内容、可被裁掉、对恶意转发几乎无效；改用"链接页常驻提示 + 访问计数"。
 - **原图开关默认关闭**：默认只给 `preview`（长边 1600px）。这是"降低泄露精度"，不是"阻止保存"——浏览器本来拦不住右键保存与截屏，如实告知。
-- 分享页是**独立域名**（`share.weiweishiguang.app`）：与主站 cookie/CSP/风控隔离，也便于按域名整体封禁。
+- 分享页是**独立域名**（`share.well-time.com`）：与主站 cookie/CSP/风控隔离，也便于按域名整体封禁。
 
 #### 8.12.4 链接级访问密码（可选）
 
@@ -2382,7 +2392,7 @@ PIN（≥6 位，独立于账号口令）                生物识别（Face ID 
                        │
                   S3 兼容对象存储（云托管，私有桶 + SSE + 无版本控制 + 生命周期）
                   KMS（SSE 与 JWT 签名密钥）
-分享页：share.weiweishiguang.app（独立域名 + 静态托管/CDN，零第三方资源，只调 /s/* 匿名接口）
+分享页：share.well-time.com（独立域名 + 静态托管/CDN，零第三方资源，只调 /s/* 匿名接口）
 控制面：admin（内网 + 堡垒机 + 2FA），与数据面不同子网
 ```
 
@@ -2473,7 +2483,7 @@ well-time/
 | R21 | **任何"删相册 → 级联删素材/对象/引用计数"的代码路径** | 相册只持有引用；删库动作与删册动作必须能分别审计（§8.10、§6.8） |
 | R22 | **给云图库加成员、密码、分享链接或"第二把钥匙"** | 库的门只能是应用锁；一旦加密码/链接，"一句话/一个 URL 换整库"就成立（§8.14、§6.3.2 不变式二） |
 | R23 | **后台静默删除本机文件，或绕过 PhotoKit/MediaStore 的系统确认直接操作文件** | 误删不可逆，且违反平台规则与用户预期；"能删"不等于"被允许删"（§8.15.2） |
-| R24 | **内部代号（`well-time`/`wt-`）出现在任何用户可见文本**（界面、通知、分享页、关于页、错误提示、客服话术） | 品牌与信任问题；这类泄漏在截图评审时最容易被发现（§2.4） |
+| R24 | **界面文案里出现内部代号**：任何写给人读的字符串（界面、通知、分享页标题与页脚、关于页、权限申请、错误提示、客服话术）使用 `well-time`/`wt-` 而非「娓娓时光」 | 品牌与信任问题，截图评审最容易被发现。**注意边界**：域名、URL、邮箱地址、包名（`well-time.com`、`api.well-time.com`、`share.well-time.com`、`support@well-time.com`、`com.weiweishiguang.app`）**不算文案，允许存在**；判断标准是"用户读到 vs 系统解析"（§2.4） |
 | R25 | **素材未经服务端校验（`verify_state≠'verified'`）就进入"可删"候选** | 本地清理的全部安全性建立在这一条上；放松它等于允许"删了才发现没传上去"（§8.15.3） |
 
 ---
@@ -2508,7 +2518,7 @@ well-time/
 | ADR-24 | **链接访客无需登录** | 强制登录后才能看 | 匿名 + 限流 | 登录对链接访客只加摩擦不加安全，且会逼用户回到"下载后微信发"的更差路径（§8.12.7） |
 | ADR-25 | **云图库与相册并列**：库每用户唯一、无成员/密码/链接，是素材唯一归属域；相册是叙事容器，只持引用 | 相册即容器（ADR-13）/ 个人库 + 附属共享册 | 库 + 册并列 | 两个概念寿命不同：库是资产仓库、册是叙事容器；分开后"删册"与"删照片"才可区分，且共享相册不再有"删掉他人素材"的能力（§8.0） |
 | ADR-26 | **引用模型 `album_items`（含 `wrapped_fk` + 加入时 `key_epoch`）** | 复制对象 / 移动归属 / 每册一份副本 | 引用 | 一图多册只花 ~80B；rekey 不重封已有引用（只断未来）；删册只删引用，配额与对象完全不动（§8.3、§8.10） |
-| ADR-27 | **品牌名「娓娓时光」，双端标识 `com.weiweishiguang.app`，内部代号 `well-time` 只留技术侧** | 继续用 WellTime / 中英混排 / 双端不同包名 | 中文品牌 + 统一标识 | 面向中文私人影像场景，中文名更好记；双端同标识省去分发与统计的映射；内部代号改动成本高、且用户不可见（§2.4） |
+| ADR-27 | **品牌名「娓娓时光」，双端标识 `com.weiweishiguang.app`，域名沿用 `well-time.com`（`api.` / `share.`）** | 品牌与域名统一主体（`weiweishiguang.com`）/ 继续用 WellTime / 双端不同包名 | 品牌跟品牌、域名跟域名 | 域名已确定且绑定了备案、证书与 Universal Link，改域名会废掉已发出的分享链接；品牌名可演进。两者解耦，界面只出现品牌（§2.4） |
 | ADR-28 | **本地清理只走系统 API，形态固定"扫描 → 预览勾选 → 系统确认"** | 自研删除通道 / 静默自动清理 / 一键深度清理 | 系统 API + 三步 | 只有系统弹窗能把"误删责任"与"平台合规"同时摆正；绕过它短期体验更好、长期是事故源（§8.15.2） |
 | ADR-29 | **可删判断以服务端 `verify_state='verified'` 为唯一硬门槛 + 三级置信度** | 客户端"上传完成即认为可删" / 只做单一档 | 服务端校验 + 三级 | 本机删掉的是唯一副本时不可逆；"上传完成"不等于"服务端校验通过"；三级让"不确定"的条目默认不勾选（§8.15.3） |
 
@@ -2549,7 +2559,7 @@ well-time/
 | 可删索引 | 客户端本地表 `local_cleanup_index`，记录 `assetId ↔ 系统资产` 映射、大小、校验时间、最近使用与置信度 |
 | 置信度分级 | 高（可直接删）/ 中（建议保留，默认不勾选）/ 低（不展示）；分级只影响呈现，不改变"必须系统确认"（§8.15.3） |
 | 本地清理 | 删除手机本地文件以腾出空间；**不改服务端状态、不释放配额**（§8.15.1） |
-| 内部代号 | `well-time` / `wt-`：仅存在于代码、仓库、对象桶与日志，禁止出现在任何用户可见文本（§2.4、R24） |
+| 内部代号 | `well-time` / `wt-`：域名（`well-time.com`）、URL、邮箱、包名、代码、仓库、对象桶里允许出现；**界面文案里禁止**（§2.4、R24） |
 | DPIA/PIA | 个人信息保护影响评估 |
 
 ---
@@ -2647,7 +2657,7 @@ well-time/
 - [ ] Android：`READ_MEDIA_IMAGES` 被拒时仅展示视频候选且不报错；权限从"全部"改为"部分"后候选数立即收缩
 - [ ] 厂商差异抽查：至少 4 个主流 ROM 上批量删除请求可用（不可用时自动降级为分批/逐条并提示）
 - [ ] 清理记录只存在本地：DB/日志/网络请求中检索不到 `localIdentifier`、本机路径、最近使用时间
-- [ ] 全端 UI 文案扫描：无 `well-time`/`wt-` 等内部代号；应用名、分享页标题与页脚、应用锁页、通知均为「娓娓时光」
+- [ ] 全端界面文案扫描：应用名、分享页标题与页脚、应用锁页、通知、权限申请、关于页**均为「娓娓时光」**，无 `well-time`/`wt-` 字样；域名与 URL（`share.well-time.com`、`api.well-time.com`）不在此列
 
 ---
 
