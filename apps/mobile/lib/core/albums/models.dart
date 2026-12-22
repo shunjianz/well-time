@@ -64,7 +64,12 @@ class Album {
   /// 界面文案：`还有 30 天清空`。
   String get countdownLabel => daysLeft <= 0 ? '即将清空' : '还有 $daysLeft 天清空';
 
-  Album copyWith({String? nameCt, int? itemCount, String? state, int? daysLeft}) => Album(
+  Album copyWith({
+    String? nameCt,
+    int? itemCount,
+    String? state,
+    int? daysLeft,
+  }) => Album(
     albumId: albumId,
     nameCt: nameCt ?? this.nameCt,
     nameAlg: nameAlg,
@@ -168,10 +173,8 @@ class AlbumDayGroup {
   final String day;
   final int count;
 
-  factory AlbumDayGroup.fromJson(Map<String, Object?> json) => AlbumDayGroup(
-    day: _str(json, 'day'),
-    count: _int(json, 'count') ?? 0,
-  );
+  factory AlbumDayGroup.fromJson(Map<String, Object?> json) =>
+      AlbumDayGroup(day: _str(json, 'day'), count: _int(json, 'count') ?? 0);
 }
 
 /// 相册内时间线的一页。
@@ -216,6 +219,139 @@ class AlbumItemRequest {
     'assetId': assetId,
     'wrappedFk': wrappedFk,
   };
+}
+
+/// 相册成员（含待接受的邀请，§8.4.2）。
+///
+/// `ukPub` 是成员公开的 X25519 公钥：任一位在线成员用它把当前 `AK` 封成对方的信封，
+/// 这正是"邀请者离线也不卡住新成员"的关键。
+class AlbumMember {
+  const AlbumMember({
+    required this.userId,
+    required this.role,
+    required this.state,
+    required this.joinedEpoch,
+    this.ukPub = '',
+    this.isSelf = false,
+    this.isOwner = false,
+    this.keyPending = false,
+    this.joinedAt,
+    this.invitedAt,
+  });
+
+  final String userId;
+  final String role;
+  final String state;
+  final int joinedEpoch;
+  final String ukPub;
+  final bool isSelf;
+  final bool isOwner;
+
+  /// 还缺信封：等任一在线成员代补（或等所有者换代）。
+  final bool keyPending;
+  final String? joinedAt;
+  final String? invitedAt;
+
+  bool get isInvited => state == 'invited';
+  bool get canUpload => role == 'upload';
+  bool get isViewOnly => role == 'view';
+
+  factory AlbumMember.fromJson(Map<String, Object?> json) => AlbumMember(
+    userId: _str(json, 'userId'),
+    role: _str(json, 'role', fallback: 'view'),
+    state: _str(json, 'state', fallback: 'active'),
+    joinedEpoch: _int(json, 'joinedEpoch') ?? 1,
+    ukPub: _strOrNull(json, 'ukPub') ?? '',
+    isSelf: json['isSelf'] == true,
+    isOwner: json['isOwner'] == true || json['role'] == 'owner',
+    keyPending: json['keyPending'] == true,
+    joinedAt: _strOrNull(json, 'joinedAt'),
+    invitedAt: _strOrNull(json, 'invitedAt'),
+  );
+}
+
+/// 一条 AK 信封（密文，服务端不可解）。
+class AlbumKeyEnvelope {
+  const AlbumKeyEnvelope({
+    required this.userId,
+    required this.epoch,
+    required this.wrappedAk,
+    this.alg = 'ecies-x25519-hkdf-1',
+  });
+
+  final String userId;
+  final int epoch;
+  final String wrappedAk;
+  final String alg;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'userId': userId,
+    'epoch': epoch,
+    'wrappedAk': wrappedAk,
+    'alg': alg,
+  };
+
+  factory AlbumKeyEnvelope.fromJson(Map<String, Object?> json) =>
+      AlbumKeyEnvelope(
+        userId: _strOrNull(json, 'userId') ?? '',
+        epoch: _int(json, 'epoch') ?? 1,
+        wrappedAk: _str(json, 'wrappedAk'),
+        alg: _str(json, 'alg', fallback: 'ecies-x25519-hkdf-1'),
+      );
+}
+
+/// 待补信封的待办（任一在线成员可代劳）。
+class AlbumKeyRequest {
+  const AlbumKeyRequest({
+    required this.userId,
+    required this.epoch,
+    required this.reason,
+  });
+
+  final String userId;
+  final int epoch;
+
+  /// `member_accepted`：补齐即可；`epoch_advanced`：要先换代（仅所有者能做）。
+  final String reason;
+
+  bool get needsRotation => reason == 'epoch_advanced';
+
+  factory AlbumKeyRequest.fromJson(Map<String, Object?> json) =>
+      AlbumKeyRequest(
+        userId: _str(json, 'userId'),
+        epoch: _int(json, 'epoch') ?? 1,
+        reason: _str(json, 'reason', fallback: 'member_accepted'),
+      );
+}
+
+/// 一次轮换的结果。
+class AlbumRekeyResult {
+  const AlbumRekeyResult({
+    required this.album,
+    required this.keyEpoch,
+    required this.rotated,
+    required this.removed,
+    required this.envelopes,
+  });
+
+  final Album album;
+  final int keyEpoch;
+  final bool rotated;
+  final int removed;
+  final int envelopes;
+
+  factory AlbumRekeyResult.fromJson(Map<String, Object?> json) {
+    final album = json['album'];
+    return AlbumRekeyResult(
+      album: album is Map<String, Object?>
+          ? Album.fromJson(album)
+          : Album.fromJson(json),
+      keyEpoch: _int(json, 'keyEpoch') ?? 0,
+      rotated: json['rotated'] == true,
+      removed: _int(json, 'removed') ?? 0,
+      envelopes: _int(json, 'envelopes') ?? 0,
+    );
+  }
 }
 
 String _str(Map<String, Object?> json, String key, {String fallback = ''}) {

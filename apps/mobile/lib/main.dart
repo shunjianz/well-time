@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:sodium_libs/sodium_libs.dart';
+import 'package:sodium_libs/sodium_libs_sumo.dart';
 
 import 'core/albums/album_crypto.dart';
 import 'core/albums/api.dart';
@@ -19,14 +19,13 @@ import 'ui/gallery/gallery_page.dart';
 import 'ui/theme.dart';
 import 'ui/unlock/unlock_page.dart';
 
-/// 客户端入口（Phase 1-1）：云图库宫格 + 回收站 + 相册容器 + 解锁后看真图与原图。
+/// 客户端入口（Phase 1-2）：云图库 + 回收站 + 相册容器 + 成员邀请与 AK 轮换。
 ///
-/// 启动顺序：`sodiumInit()` → 建传输与接口 → 建解锁会话（初始锁定）→ 进云图库。
-/// 未解锁时宫格画占位块，点任意一张都会引导去「解锁」，不会假装加载失败。
-/// 相册、故事、成员、分享不在本轮范围（§E.2 后续步骤）。
+/// 启动顺序：`sodiumSumoInit()`（相册信封要 X25519 标量乘，属于 sumo API）→ 建传输与接口
+/// → 建解锁会话（初始锁定）→ 进云图库。未解锁时宫格画占位块，点任意一张都会引导去「解锁」。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final sodium = await sodiumInit();
+  final sodium = await sodiumSumoInit();
   // 全 App 只初始化一次 libsodium，并把实例绑定给纯 Dart 的加解密模块。
   bindSodium(sodium);
   runApp(WeiWeiShiGuangApp(sodium: sodium));
@@ -35,7 +34,7 @@ Future<void> main() async {
 class WeiWeiShiGuangApp extends StatefulWidget {
   const WeiWeiShiGuangApp({super.key, required this.sodium});
 
-  final Sodium sodium;
+  final SodiumSumo sodium;
 
   @override
   State<WeiWeiShiGuangApp> createState() => _WeiWeiShiGuangAppState();
@@ -73,10 +72,11 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
 
   late final HttpAlbumsApi _albumsApi = HttpAlbumsApi(_transport);
 
-  /// 相册钥匙：AK 信封用本人 LK 包裹（成员邀请轮次改为 UK 公钥封装）。
+  /// 相册钥匙：AK 信封用成员 `UK` 公钥做 ECIES（§8.4.2），因此还要一把 X25519 标量乘。
   late final AlbumCrypto _albumCrypto = AlbumCrypto(
     sodium: widget.sodium,
     session: _session,
+    scalarmult: widget.sodium.crypto.scalarmult,
   );
 
   late final AlbumsController _albums = AlbumsController(

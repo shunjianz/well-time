@@ -37,6 +37,7 @@ func TestErrorCatalog_MatchesSpec(t *testing.T) {
 		{"ALBUM_FORBIDDEN", 403, false},
 		{"ALBUM_FROZEN", 423, false},
 		{"ALBUM_MEMBER_LIMIT", 409, false},
+		{"ALBUM_INVITEE_NOT_FOUND", 404, false},
 		{"STORY_FORBIDDEN", 403, false},
 		{"STORY_NOT_IN_ALBUM", 409, false},
 		{"ALBUM_ITEM_LIMIT", 409, false},

@@ -7,6 +7,10 @@
 ///  - 删册只是"进回收站"，照片仍在云图库；彻底删除只接受已在回收站的。
 library;
 
+import 'dart:convert' show base64Decode;
+import 'dart:typed_data' show Uint8List;
+
+import '../download/downloader.dart' show DecryptException;
 import '../library/api.dart' show ApiException;
 import '../library/models.dart' show LibraryAsset;
 import '../unlock/unlock_session.dart' show LockedException;
@@ -16,7 +20,11 @@ import 'models.dart';
 
 /// 相册列表控制器。
 class AlbumsController {
-  AlbumsController({required this.api, required this.crypto, required this.albumIdFactory});
+  AlbumsController({
+    required this.api,
+    required this.crypto,
+    required this.albumIdFactory,
+  });
 
   final AlbumsApi api;
 
@@ -28,6 +36,7 @@ class AlbumsController {
 
   List<Album> _created = const <Album>[];
   List<Album> _joined = const <Album>[];
+  List<Album> _invited = const <Album>[];
   bool _loading = false;
   bool _busy = false;
   String? _error;
@@ -47,14 +56,18 @@ class AlbumsController {
   /// 我加入的（成员邀请轮次后才会非空）。
   List<Album> get joined => _joined;
 
+  /// 待接受的邀请（对方接受前看不到相册内容）。
+  List<Album> get invited => _invited;
+
   bool get isLoading => _loading;
   bool get isBusy => _busy;
   String? get error => _error;
 
   /// 是否两个列表都真的为空（用于空态）。
-  bool get isEmpty => _created.isEmpty && _joined.isEmpty && !_loading;
+  bool get isEmpty =>
+      _created.isEmpty && _joined.isEmpty && _invited.isEmpty && !_loading;
 
-  /// 拉两栏。
+  /// 拉三栏（我创建的 / 我加入的 / 待接受的邀请）。
   Future<void> load() async {
     if (_loading) return;
     _loading = true;
@@ -64,13 +77,37 @@ class AlbumsController {
       final results = await Future.wait<List<Album>>(<Future<List<Album>>>[
         api.list('created'),
         api.list('joined'),
+        api.list('invited'),
       ]);
       _created = results[0];
       _joined = results[1];
+      _invited = results[2];
     } on ApiException catch (e) {
       _error = describe(e);
     } finally {
       _loading = false;
+      _notify();
+    }
+  }
+
+  /// 接受邀请：之后出现在"我加入的"里（信封可能还要等别人代补）。
+  Future<Album?> acceptInvite(String albumId) async {
+    if (_busy) return null;
+    _busy = true;
+    _error = null;
+    _notify();
+    try {
+      final album = await api.acceptInvite(albumId);
+      _invited = List<Album>.unmodifiable(
+        _invited.where((a) => a.albumId != albumId),
+      );
+      _joined = List<Album>.unmodifiable(<Album>[album, ..._joined]);
+      return album;
+    } on ApiException catch (e) {
+      _error = describe(e);
+      return null;
+    } finally {
+      _busy = false;
       _notify();
     }
   }
@@ -275,6 +312,9 @@ class AlbumsController {
     _joined = List<Album>.unmodifiable(
       _joined.where((a) => a.albumId != albumId),
     );
+    _invited = List<Album>.unmodifiable(
+      _invited.where((a) => a.albumId != albumId),
+    );
     _notify();
   }
 
@@ -306,6 +346,9 @@ class AlbumDetailController {
   String? _error;
   String _name = '';
 
+  /// 我的信封：epoch → wrappedAk（每代一条，老条目用旧 epoch 的那条）。
+  final Map<int, String> _envelopes = <int, String>{};
+
   final List<void Function()> _listeners = <void Function()>[];
 
   void addListener(void Function() listener) => _listeners.add(listener);
@@ -329,7 +372,7 @@ class AlbumDetailController {
   String? get error => _error;
   bool get isEmpty => _page.items.isEmpty && !_loading;
 
-  /// 首屏：详情 + 第一页条目。
+  /// 首屏：详情 + 我的信封 + 第一页条目。
   Future<void> loadFirst() async {
     if (_loading) return;
     _loading = true;
@@ -338,12 +381,53 @@ class AlbumDetailController {
     try {
       _album = await api.detail(albumId);
       _name = _decryptName(_album!);
+      await _loadEnvelopes();
       _page = await api.items(albumId, limit: pageSize);
     } on ApiException catch (e) {
       _error = describe(e);
     } finally {
       _loading = false;
       _notify();
+    }
+  }
+
+  /// 取本人在本册的全部信封（按 epoch 索引），用于解开每条引用里的 `wrappedFk`。
+  Future<void> _loadEnvelopes() async {
+    try {
+      final keys = await api.keys(albumId);
+      _envelopes
+        ..clear()
+        ..addEntries(keys.map((k) => MapEntry(k.epoch, k.wrappedAk)));
+    } on ApiException {
+      // 还没拿到信封（例如刚接受邀请）时降级成占位块，不影响时间线本身。
+      _envelopes.clear();
+    }
+  }
+
+  /// 取某条引用的素材 `FK`：用**该条目自己的 epoch** 的信封解 `wrappedFk`。
+  ///
+  /// 老条目在轮换后不会重封，而是继续用旧 epoch 的 AK——所以这里按条目取信封，
+  /// 不能图省事用相册当前的 epoch。
+  Uint8List? fkOf(AlbumEntry entry) {
+    final wrappedAk = _envelopes[entry.keyEpoch];
+    if (wrappedAk == null || wrappedAk.isEmpty || entry.wrappedFk.isEmpty) {
+      return null;
+    }
+    try {
+      final ak = crypto.akOf(
+        albumId: albumId,
+        epoch: entry.keyEpoch,
+        akWrappedBase64: wrappedAk,
+      );
+      return crypto.unwrapFk(
+        albumId: albumId,
+        assetId: entry.assetId,
+        epoch: entry.keyEpoch,
+        wrappedFkBase64: entry.wrappedFk,
+        ak: ak,
+      );
+    } catch (_) {
+      return null;
     }
   }
 
@@ -460,6 +544,16 @@ String describe(ApiException e) {
       return '只有创建者可以做这个操作';
     case 'ALBUM_ITEM_LIMIT':
       return '这个相册装满了，先清理一些再加';
+    case 'ALBUM_MEMBER_LIMIT':
+      return '这本相册的成员已经满了（最多 20 位）';
+    case 'ALBUM_INVITEE_NOT_FOUND':
+      return '这个手机号还没有注册娓娓时光';
+    case 'ALBUM_EPOCH_CONFLICT':
+      return '相册的钥匙刚被别人换过，请刷新后再试';
+    case 'ALBUM_EPOCH_STALE':
+      return '相册的钥匙变了，请刷新后再试';
+    case 'ALBUM_KEY_PENDING':
+      return '这把钥匙还没配好，稍等一下';
     case 'ASSET_NOT_IN_LIBRARY':
       return '这些照片已经不在你的云图库里';
     case 'RATE_LIMITED':
@@ -468,5 +562,322 @@ String describe(ApiException e) {
       return '服务暂时不可用，请稍后再试';
     default:
       return '操作失败，请稍后重试';
+  }
+}
+
+/// 成员与权限（§8.3、§8.4）：邀请、改权限、移出、代补信封。
+///
+/// 三条口径直接来自架构，界面文案与它对齐：
+///  - **移出成员 = 换锁**：走 rekey 的 B 类，一次原子提交；
+///  - **移出只断未来**：他看不到之后新增的内容，已看过的收不回来；
+///  - **邀请不发钥匙**：接受后由任一在线成员用他的 `UK` 公钥代补信封。
+class AlbumMembersController {
+  AlbumMembersController({
+    required this.api,
+    required this.crypto,
+    required Album album,
+    this.onAlbumChanged,
+  }) : _album = album;
+
+  final AlbumsApi api;
+  final AlbumCrypto crypto;
+
+  /// 轮换后把新的 epoch / 名字密文回传给列表或详情页。
+  final void Function(Album album)? onAlbumChanged;
+
+  Album _album;
+  List<AlbumMember> _members = const <AlbumMember>[];
+  List<AlbumKeyRequest> _requests = const <AlbumKeyRequest>[];
+  bool _loading = false;
+  bool _busy = false;
+  String? _error;
+  String _name = '';
+
+  final List<void Function()> _listeners = <void Function()>[];
+
+  void addListener(void Function() listener) => _listeners.add(listener);
+
+  void removeListener(void Function() listener) => _listeners.remove(listener);
+
+  Album get album => _album;
+
+  /// 已解密的相册名（解不开为空串）。
+  String get name => _name;
+
+  bool get isOwner => _album.role == 'owner';
+  bool get isLoading => _loading;
+  bool get isBusy => _busy;
+  String? get error => _error;
+
+  /// 已加入的成员（含自己与 owner）。
+  List<AlbumMember> get members =>
+      _members.where((m) => m.state == 'active').toList(growable: false);
+
+  /// 待接受的邀请。
+  List<AlbumMember> get invitations =>
+      _members.where((m) => m.state == 'invited').toList(growable: false);
+
+  /// 待补信封的待办（谁在线谁代劳）。
+  List<AlbumKeyRequest> get keyRequests => _requests;
+
+  /// 有没有"补齐即可"的待办（任一成员都能做）。
+  bool get canFillEnvelopes =>
+      _requests.any((r) => !r.needsRotation && r.epoch == _album.keyEpoch);
+
+  /// 有没有"必须先换代"的待办（只有 owner 能做）。
+  bool get needsRotation => _requests.any((r) => r.needsRotation);
+
+  /// 拉成员 + 待办 + 解密相册名。
+  Future<void> load() async {
+    if (_loading) return;
+    _loading = true;
+    _error = null;
+    _notify();
+    try {
+      _album = await api.detail(_album.albumId);
+      _members = await api.members(_album.albumId);
+      _requests = await api.keyRequests(_album.albumId);
+      _name = _decryptName();
+    } on ApiException catch (e) {
+      _error = describe(e);
+    } finally {
+      _loading = false;
+      _notify();
+    }
+  }
+
+  /// 邀请：只落一行"待接受"，不发钥匙。
+  Future<bool> invite(String phone, String role) async {
+    final trimmed = phone.trim();
+    if (trimmed.isEmpty) {
+      _error = '请输入对方的手机号';
+      _notify();
+      return false;
+    }
+    if (role != 'view' && role != 'upload') {
+      _error = '只能选「一起加照片」或「只能看」';
+      _notify();
+      return false;
+    }
+    if (!isOwner) {
+      _error = '只有创建者可以邀请成员';
+      _notify();
+      return false;
+    }
+    if (_busy) return false;
+    _busy = true;
+    _error = null;
+    _notify();
+    try {
+      await api.invite(_album.albumId, phone: trimmed, role: role);
+      _members = await api.members(_album.albumId);
+      return true;
+    } on ApiException catch (e) {
+      _error = describe(e);
+      return false;
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 改权限（view ↔ upload）：不换钥匙，之前上传的照片留在相册里。
+  Future<bool> changeRole(AlbumMember member, String role) async {
+    if (member.role == role) return true;
+    if (!isOwner) {
+      _error = '只有创建者可以改权限';
+      _notify();
+      return false;
+    }
+    if (_busy) return false;
+    _busy = true;
+    _error = null;
+    _notify();
+    try {
+      await api.updateRole(_album.albumId, member.userId, role);
+      _members = await api.members(_album.albumId);
+      return true;
+    } on ApiException catch (e) {
+      _error = describe(e);
+      return false;
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 移出成员：移出与换锁在同一个 rekey 请求里完成（没有单独的移除接口）。
+  Future<bool> removeMember(AlbumMember member) async {
+    if (!isOwner) {
+      _error = '只有创建者可以移出成员';
+      _notify();
+      return false;
+    }
+    if (member.isOwner) {
+      _error = '不能移出创建者';
+      _notify();
+      return false;
+    }
+    return _rotate(
+      reason: 'member_removed',
+      remove: <String>[member.userId],
+      membersAfter: members
+          .where((m) => m.userId != member.userId)
+          .toList(growable: false),
+    );
+  }
+
+  /// 代补信封（A 类）：epoch 不变，任一成员都能做。
+  Future<bool> fillPendingKeys() async {
+    final pending = _requests
+        .where((r) => !r.needsRotation && r.epoch == _album.keyEpoch)
+        .toList(growable: false);
+    if (pending.isEmpty) return false;
+    final wrapped = _album.akWrapped;
+    if (wrapped == null || wrapped.isEmpty) {
+      _error = '你的钥匙还没到，等别的成员补给你';
+      _notify();
+      return false;
+    }
+    if (_busy) return false;
+    _busy = true;
+    _error = null;
+    _notify();
+    try {
+      final ak = crypto.akOf(
+        albumId: _album.albumId,
+        epoch: _album.keyEpoch,
+        akWrappedBase64: wrapped,
+      );
+      final byID = <String, AlbumMember>{for (final m in _members) m.userId: m};
+      final envelopes = <AlbumKeyEnvelope>[];
+      for (final request in pending) {
+        final target = byID[request.userId];
+        if (target == null || target.ukPub.isEmpty) continue;
+        envelopes.add(
+          AlbumKeyEnvelope(
+            userId: target.userId,
+            epoch: _album.keyEpoch,
+            wrappedAk: crypto.wrapAkForMember(
+              albumId: _album.albumId,
+              epoch: _album.keyEpoch,
+              ak: ak,
+              memberUserId: target.userId,
+              memberUkPub: base64Decode(target.ukPub),
+            ),
+            alg: AlbumKeyMaterial.akAlg,
+          ),
+        );
+      }
+      if (envelopes.isEmpty) {
+        _error = '拿不到对方的公钥，暂时补不了';
+        return false;
+      }
+      await api.rekey(
+        _album.albumId,
+        expectedEpoch: _album.keyEpoch,
+        reason: 'member_added',
+        envelopes: envelopes,
+      );
+      _requests = await api.keyRequests(_album.albumId);
+      _members = await api.members(_album.albumId);
+      return true;
+    } on LockedException {
+      _error = '解锁后才能给别人补钥匙';
+      return false;
+    } on ApiException catch (e) {
+      _error = describe(e);
+      return false;
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  /// 主动换代（B 类）：from_join 的新成员要等到下一代钥匙才看得到内容。
+  Future<bool> rotateKeys() {
+    return _rotate(
+      reason: needsRotation ? 'from_join' : 'owner_request',
+      remove: const <String>[],
+      membersAfter: members,
+    );
+  }
+
+  /// 换锁的公共路径：新 AK + 新名字密文 + 每位在册成员一条信封，一次提交。
+  Future<bool> _rotate({
+    required String reason,
+    required List<String> remove,
+    required List<AlbumMember> membersAfter,
+  }) async {
+    if (_busy) return false;
+    _busy = true;
+    _error = null;
+    _notify();
+    try {
+      final newEpoch = _album.keyEpoch + 1;
+      final material = crypto.rekeyMaterial(
+        albumId: _album.albumId,
+        newEpoch: newEpoch,
+        name: _name,
+        members: membersAfter,
+      );
+      final result = await api.rekey(
+        _album.albumId,
+        expectedEpoch: _album.keyEpoch,
+        reason: reason,
+        remove: remove,
+        nameCt: material.nameCt,
+        nameAlg: AlbumKeyMaterial.nameAlg,
+        envelopes: material.envelopes,
+      );
+      crypto.cacheKey(
+        albumId: _album.albumId,
+        epoch: result.keyEpoch,
+        ak: material.ak,
+      );
+      _album = result.album;
+      _members = await api.members(_album.albumId);
+      _requests = await api.keyRequests(_album.albumId);
+      onAlbumChanged?.call(_album);
+      return true;
+    } on LockedException {
+      _error = '解锁后才能换钥匙';
+      return false;
+    } on DecryptException catch (e) {
+      _error = e.message;
+      return false;
+    } on ApiException catch (e) {
+      _error = describe(e);
+      return false;
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  String _decryptName() {
+    final wrapped = _album.akWrapped;
+    if (wrapped == null || wrapped.isEmpty) return '';
+    try {
+      final ak = crypto.openAlbumKey(
+        albumId: _album.albumId,
+        epoch: _album.keyEpoch,
+        akWrappedBase64: wrapped,
+      );
+      return crypto.decryptName(
+        albumId: _album.albumId,
+        epoch: _album.keyEpoch,
+        nameCtBase64: _album.nameCt,
+        ak: ak,
+      );
+    } catch (_) {
+      return '';
+    }
+  }
+
+  void _notify() {
+    for (final listener in List<void Function()>.of(_listeners)) {
+      listener();
+    }
   }
 }

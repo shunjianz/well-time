@@ -41,6 +41,14 @@ func AADLibraryKey(userID, libraryID string) []byte {
 	return buildAAD("lk", userID, libraryID)
 }
 
+// AADUKPrivate 用于 `users.uk_priv_wrapped`：`uk\x00<userId>`。
+//
+// 相册成员信封（`ecies-x25519-hkdf-1`）用成员的 `UK` 公钥封装，所以接收方必须先
+// 用自己的 `UK` 私钥解封；服务端只中转密文，从不参与这条链。
+func AADUKPrivate(userID string) []byte {
+	return buildAAD("uk", userID)
+}
+
 // AADAlbumKey 用于 `album_key_envelopes.wrapped_ak`：`ak\x00<albumId>\x00<epoch>\x00<userId>`。
 func AADAlbumKey(albumID string, epoch int, userID string) []byte {
 	return buildAAD("ak", albumID, strconv.Itoa(epoch), userID)

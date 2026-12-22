@@ -38,13 +38,18 @@ type fixture struct {
 	runner  *jobs.Runner
 	useLib  *library.Service
 	albumID string
+	// actAs 让同一个 fixture 以不同账号的身份发请求（成员邀请必须两个账号）。
+	actAs string
+	// phoneKey 是 k_phone：邀请成员时服务端用它把号码解析成账号。
+	phoneKey []byte
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	pool, q := dbtest.New(t)
 	userID, libID := dbtest.SeedUser(t, context.Background(), q)
-	svc, err := albums.NewService(albums.Deps{Pool: pool, Queries: q})
+	phoneKey := bytes.Repeat([]byte{9}, 32)
+	svc, err := albums.NewService(albums.Deps{Pool: pool, Queries: q, PhoneKey: phoneKey})
 	if err != nil {
 		t.Fatalf("相册服务失败: %v", err)
 	}
@@ -58,12 +63,16 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f := &fixture{
 		pool: pool, q: q, svc: svc, store: local, useLib: libSvc,
-		userID: userID, libID: libID, device: dbtest.MustID(t),
+		userID: userID, libID: libID, device: dbtest.MustID(t), phoneKey: phoneKey,
 		runner: jobs.New(pool, q, local, "test-worker"),
 	}
 	guard := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			ctx := auth.WithPrincipal(req.Context(), auth.Principal{UserID: userID, DeviceID: f.device})
+			uid := f.userID
+			if f.actAs != "" {
+				uid = f.actAs
+			}
+			ctx := auth.WithPrincipal(req.Context(), auth.Principal{UserID: uid, DeviceID: f.device})
 			next.ServeHTTP(w, req.WithContext(ctx))
 		})
 	}
@@ -146,14 +155,24 @@ func b64Of(seed byte, length int) string {
 // createAlbum 建册并返回详情。
 func (f *fixture) createAlbum(t *testing.T) albums.Album {
 	t.Helper()
+	return f.createAlbumWith(t, nil)
+}
+
+// createAlbumWith 建册并允许覆盖入参（如 historyPolicy）。
+func (f *fixture) createAlbumWith(t *testing.T, extra map[string]any) albums.Album {
+	t.Helper()
 	f.albumID = dbtest.MustID(t)
-	status, env := f.call(t, http.MethodPost, "/albums", map[string]any{
+	body := map[string]any{
 		"albumId":   f.albumID,
 		"nameCt":    b64Of(1, 48),
 		"nameAlg":   "xchacha20p1305-1",
 		"akWrapped": b64Of(2, 80),
 		"akAlg":     "x25519-xsalsa20poly1305-seal-1",
-	})
+	}
+	for k, v := range extra {
+		body[k] = v
+	}
+	status, env := f.call(t, http.MethodPost, "/albums", body)
 	if status != http.StatusOK {
 		t.Fatalf("建册状态 %d: %+v", status, env.Error)
 	}

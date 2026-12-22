@@ -1667,6 +1667,7 @@ const img = aeadDecryptStream(fk, await (await fetch(url)).arrayBuffer());
 | `ALBUM_FORBIDDEN` | 403 | 否 | 非 active 成员，或非 owner 执行管理动作 |
 | `ALBUM_FROZEN` | 423 | 否 | 相册因举报被冻结，禁止新增内容与成员 |
 | `ALBUM_MEMBER_LIMIT` | 409 | 否 | 成员超过 20 |
+| `ALBUM_INVITEE_NOT_FOUND` | 404 | 否 | 被邀请的手机号还没有注册账号（邀请按号码定位账号，§8.4.2） |
 | `STORY_FORBIDDEN` | 403 | 否 | 无故事写权限：`view` 成员调用故事接口，或 `upload` 成员改/删/移动他人创建的故事（§8.3） |
 | `STORY_NOT_IN_ALBUM` | 409 | 否 | 故事不属于目标相册（跨册引用故事），或故事已 `removed`；**故事不能跨相册迁移**（A12） |
 | `ALBUM_ITEM_LIMIT` | 409 | 否 | 相册引用条目超过 5000（限制的是**引用条数**，不是素材数） |

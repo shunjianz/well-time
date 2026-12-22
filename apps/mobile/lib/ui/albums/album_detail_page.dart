@@ -6,6 +6,7 @@ import '../../core/download/media_service.dart';
 import '../../core/library/models.dart';
 import '../gallery/asset_tile.dart';
 import '../theme.dart';
+import 'members_page.dart';
 
 /// 相册内时间线（UI v1.6 第 06 屏）：按天分组的宫格。
 ///
@@ -68,6 +69,17 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     }
   }
 
+  /// 成员与权限：邀请、改权限、移出（移出=换锁，走 rekey）。
+  Future<void> _openMembers() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => MembersPage(controller: _parent, album: _album),
+      ),
+    );
+    if (!mounted) return;
+    await _detail.loadFirst();
+  }
+
   Album get _album => _detail.album ?? widget.album;
 
   @override
@@ -80,6 +92,12 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
           style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
         ),
         actions: <Widget>[
+          if (!_album.isTrashed)
+            IconButton(
+              tooltip: '成员与权限',
+              onPressed: _openMembers,
+              icon: const Icon(Icons.people_outline, size: 20),
+            ),
           if (_album.isOwner && !_album.isTrashed)
             IconButton(
               tooltip: '删除相册',
@@ -129,7 +147,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              _album.isTrashed ? '在回收站里 · ${_album.countdownLabel}' : '相册只做归组，删册不会删照片',
+              _album.isTrashed
+                  ? '在回收站里 · ${_album.countdownLabel}'
+                  : '相册只做归组，删册不会删照片',
               style: TextStyle(
                 fontSize: 11.5,
                 color: _album.isTrashed ? WtColors.clay : WtColors.ink3,
@@ -156,7 +176,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
 
   Widget _buildBody() {
     if (_detail.isLoading && _detail.items.isEmpty) {
-      return const Center(child: CircularProgressIndicator(color: WtColors.ink));
+      return const Center(
+        child: CircularProgressIndicator(color: WtColors.ink),
+      );
     }
     if (_detail.error != null && _detail.items.isEmpty) {
       return Center(
@@ -211,6 +233,8 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
           key: ValueKey<String>(entry.assetId),
           asset: _asAsset(entry),
           media: widget.media,
+          // 共享相册里别人的照片：用条目自己的 epoch 解开 wrappedFk 才拿得到素材钥匙。
+          fileKey: _detail.fkOf(entry),
           selectionMode: _selecting,
           selected: _selected.contains(entry.assetId),
           onTap: () {
@@ -290,7 +314,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       _selecting = false;
     });
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(removed > 0 ? '已移出 $removed 张（照片仍在云图库）' : '移出失败，请稍后重试')),
+      SnackBar(
+        content: Text(removed > 0 ? '已移出 $removed 张（照片仍在云图库）' : '移出失败，请稍后重试'),
+      ),
     );
     await _parent.load();
   }
@@ -307,9 +333,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     if (ok) {
       Navigator.of(context).pop();
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_parent.error ?? '删除失败，请稍后重试')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_parent.error ?? '删除失败，请稍后重试')));
     }
   }
 
@@ -319,9 +345,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     if (ok) {
       await _detail.loadFirst();
     }
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(ok ? '已恢复相册' : '恢复失败，请稍后重试')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(ok ? '已恢复相册' : '恢复失败，请稍后重试')));
   }
 
   Future<void> _purgeAlbum() async {
@@ -337,9 +363,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
       await _parent.load();
       if (mounted) Navigator.of(context).pop();
     } else {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(_detail.error ?? '删除失败，请稍后重试')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(_detail.error ?? '删除失败，请稍后重试')));
     }
   }
 
@@ -358,7 +384,11 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
         title: Text(title),
         content: Text(
           body,
-          style: const TextStyle(fontSize: 13, color: WtColors.ink2, height: 1.7),
+          style: const TextStyle(
+            fontSize: 13,
+            color: WtColors.ink2,
+            height: 1.7,
+          ),
         ),
         actions: <Widget>[
           TextButton(

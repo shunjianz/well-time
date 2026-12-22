@@ -59,6 +59,8 @@ class _UnlockPageState extends State<UnlockPage> {
         libraryId: envelope.libraryId,
         mkEnvelope: envelope.mkEnvelopeRecovery,
         lkWrapped: envelope.lkWrapped,
+        ukPrivWrapped: envelope.ukPrivWrapped,
+        ukPub: envelope.ukPub,
       );
       widget.onUnlocked?.call(envelope);
       if (!mounted) return;
@@ -124,7 +126,11 @@ class _UnlockPageState extends State<UnlockPage> {
               const SizedBox(height: 8),
               const Text(
                 '恢复码只在这台设备上使用，不会被上传。解锁后才能看到缩略图与下载原图。',
-                style: TextStyle(fontSize: 12.5, color: WtColors.ink3, height: 1.7),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: WtColors.ink3,
+                  height: 1.7,
+                ),
               ),
               const SizedBox(height: 18),
               TextField(
@@ -136,7 +142,10 @@ class _UnlockPageState extends State<UnlockPage> {
                 style: const TextStyle(fontSize: 13.5, height: 1.6),
                 decoration: InputDecoration(
                   hintText: '24 个中文词，或 52 位恢复码（如 WT7Q-…）',
-                  hintStyle: const TextStyle(fontSize: 12.5, color: WtColors.ink3),
+                  hintStyle: const TextStyle(
+                    fontSize: 12.5,
+                    color: WtColors.ink3,
+                  ),
                   filled: true,
                   fillColor: WtColors.card,
                   contentPadding: const EdgeInsets.all(14),
@@ -169,7 +178,9 @@ class _UnlockPageState extends State<UnlockPage> {
                   foregroundColor: WtColors.paper,
                   disabledBackgroundColor: WtColors.sand2,
                   minimumSize: const Size.fromHeight(48),
-                  shape: const RoundedRectangleBorder(borderRadius: WtRadius.chip),
+                  shape: const RoundedRectangleBorder(
+                    borderRadius: WtRadius.chip,
+                  ),
                 ),
                 child: _busy
                     ? const SizedBox(
@@ -186,7 +197,11 @@ class _UnlockPageState extends State<UnlockPage> {
               const Text(
                 '忘记恢复码？云图库里的密文只能靠它打开，我们无法帮你找回。',
                 textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 11, color: WtColors.ink3, height: 1.6),
+                style: TextStyle(
+                  fontSize: 11,
+                  color: WtColors.ink3,
+                  height: 1.6,
+                ),
               ),
             ],
           ),

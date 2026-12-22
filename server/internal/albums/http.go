@@ -38,6 +38,14 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Post("/albums/{id}/trash", h.trash)
 	r.With(h.guard).Post("/albums/{id}/restore", h.restore)
 	r.With(h.guard).Post("/albums/{id}/purge", h.purge)
+	// 成员与密钥（§8.4.2 / §8.4.3）：没有"删除成员"路由——移出必须走 rekey。
+	r.With(h.guard).Get("/albums/{id}/members", h.members)
+	r.With(h.guard).Post("/albums/{id}/members", h.invite)
+	r.With(h.guard).Post("/albums/{id}/members:accept", h.accept)
+	r.With(h.guard).Patch("/albums/{id}/members/{uid}", h.updateRole)
+	r.With(h.guard).Post("/albums/{id}/rekey", h.rekey)
+	r.With(h.guard).Get("/albums/{id}/keys", h.keys)
+	r.With(h.guard).Get("/albums/{id}/key-requests", h.keyRequests)
 }
 
 func (h *HTTP) create(w http.ResponseWriter, r *http.Request) {
@@ -205,6 +213,116 @@ func (h *HTTP) purge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpkit.WriteData(w, http.StatusOK, map[string]any{"queued": true})
+}
+
+// ---- 成员与密钥（§8.4.2、§8.4.3） ----
+
+func (h *HTTP) members(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	items, err := h.svc.Members(r.Context(), p.UserID, chi.URLParam(r, "id"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *HTTP) invite(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in InviteInput
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.Invite(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) accept(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.svc.Accept(r.Context(), p.UserID, chi.URLParam(r, "id"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) updateRole(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Role string `json:"role"`
+	}
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.UpdateRole(r.Context(), p.UserID, chi.URLParam(r, "id"), chi.URLParam(r, "uid"), in.Role)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) rekey(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in RekeyInput
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.Rekey(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) keys(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	items, err := h.svc.Keys(r.Context(), p.UserID, chi.URLParam(r, "id"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *HTTP) keyRequests(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	items, err := h.svc.KeyRequests(r.Context(), p.UserID, chi.URLParam(r, "id"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func principal(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {

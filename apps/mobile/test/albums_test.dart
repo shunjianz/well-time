@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sodium_libs/sodium_libs.dart';
+import 'package:sodium_libs/sodium_libs_sumo.dart';
 import 'package:weiweishiguang/core/albums/album_crypto.dart';
 import 'package:weiweishiguang/core/albums/api.dart';
 import 'package:weiweishiguang/core/albums/controller.dart';
@@ -11,7 +11,8 @@ import 'package:weiweishiguang/core/albums/models.dart';
 import 'package:weiweishiguang/core/crypto/envelope_aad.dart';
 import 'package:weiweishiguang/core/crypto/kdf.dart';
 import 'package:weiweishiguang/core/crypto/mk_unseal.dart';
-import 'package:weiweishiguang/core/download/downloader.dart' show DecryptException;
+import 'package:weiweishiguang/core/download/downloader.dart'
+    show DecryptException;
 import 'package:weiweishiguang/core/unlock/unlock_session.dart';
 
 /// 相册容器与引用（Phase 1-1）。
@@ -19,7 +20,7 @@ import 'package:weiweishiguang/core/unlock/unlock_session.dart';
 /// 密钥覆盖面：`AK` 的信封用**真 libsodium** 加解密；`wrappedFk` 与相册名同样走真 AEAD。
 /// 因此这里验证的是"成员看不到 AK 就解不开相册内容"这条边界，而不是假实现的自洽。
 void main() {
-  late Sodium sodium;
+  late SodiumSumo sodium;
   late UnlockSession session;
   late AlbumCrypto crypto;
 
@@ -40,6 +41,13 @@ void main() {
     final lk = Uint8List.fromList(
       List<int>.generate(32, (i) => (i * 3 + 7) & 0xff),
     );
+    // 本人的 UK 密钥对：相册信封是"用成员 UK 公钥封的"，没有它就解不开自己那份。
+    final ukPriv = Uint8List.fromList(
+      List<int>.generate(32, (i) => (i * 7 + 3) & 0xff),
+    );
+    final securePriv = sodium.secureCopy(ukPriv);
+    final ukPub = sodium.crypto.scalarmult.base(n: securePriv);
+    securePriv.dispose();
     session = UnlockSession(
       sodium: sodium,
       autoLockAfter: const Duration(minutes: 5),
@@ -50,7 +58,11 @@ void main() {
       libraryId: libraryId,
       mkEnvelope: _seal(
         sodium,
-        key: hkdfSha256(ikm: entropy, info: kdfInfo(kInfoKekRecovery), length: 32),
+        key: hkdfSha256(
+          ikm: entropy,
+          info: kdfInfo(kInfoKekRecovery),
+          length: 32,
+        ),
         plain: mk,
         aad: EnvelopeAad.mkEnvelope(userId, kMkKdfIdRecovery),
       ),
@@ -60,13 +72,27 @@ void main() {
         plain: lk,
         aad: EnvelopeAad.libraryKey(userId, libraryId),
       ),
+      ukPrivWrapped: _seal(
+        sodium,
+        key: mk,
+        plain: ukPriv,
+        aad: EnvelopeAad.ukEnvelope(userId),
+      ),
+      ukPub: ukPub,
     );
-    crypto = AlbumCrypto(sodium: sodium, session: session);
+    crypto = AlbumCrypto(
+      sodium: sodium,
+      session: session,
+      scalarmult: sodium.crypto.scalarmult,
+    );
   });
 
   test('建册：AK 信封能被本人打开，名字能原样解回', () {
     const albumId = 'ALBUMAAAAAAAAAAA';
-    final material = crypto.createAlbumKeys(albumId: albumId, name: '2026 年的秋天');
+    final material = crypto.createAlbumKeys(
+      albumId: albumId,
+      name: '2026 年的秋天',
+    );
 
     expect(material.ak.length, 32);
     expect(material.akWrapped, isNotEmpty);
@@ -274,9 +300,13 @@ class _FakeAlbumsApi implements AlbumsApi {
   }
 
   @override
-  Future<List<Album>> list(String scope) async => scope == 'created'
-      ? _albums.where((a) => a.state == 'active').toList(growable: false)
-      : const <Album>[];
+  Future<List<Album>> list(String scope) async => switch (scope) {
+    'created' =>
+      _albums.where((a) => a.state == 'active').toList(growable: false),
+    'invited' =>
+      _albums.where((a) => a.state == 'invited').toList(growable: false),
+    _ => const <Album>[],
+  };
 
   @override
   Future<Album> detail(String albumId) async =>
@@ -318,12 +348,104 @@ class _FakeAlbumsApi implements AlbumsApi {
   Future<void> purge(String albumId) async {
     _albums.removeWhere((a) => a.albumId == albumId);
   }
+
+  // ---- 成员（Phase 1-2）：本文件的用例只验证"邀请/补信封"的调用形态 ----
+
+  final List<AlbumMember> _members = <AlbumMember>[];
+  int inviteCalls = 0;
+  int rekeyCalls = 0;
+  List<AlbumKeyRequest> pending = const <AlbumKeyRequest>[];
+
+  @override
+  Future<AlbumMember> invite(
+    String albumId, {
+    required String phone,
+    required String role,
+  }) async {
+    inviteCalls++;
+    final member = AlbumMember(
+      userId: 'MEMBERRRRRRRRRRR',
+      role: role,
+      state: 'invited',
+      joinedEpoch: 1,
+      ukPub: '',
+    );
+    _members.add(member);
+    return member;
+  }
+
+  @override
+  Future<List<AlbumMember>> members(String albumId) async => _members;
+
+  @override
+  Future<Album> acceptInvite(String albumId) async =>
+      _albums.firstWhere((a) => a.albumId == albumId);
+
+  @override
+  Future<AlbumMember> updateRole(
+    String albumId,
+    String userId,
+    String role,
+  ) async {
+    final index = _members.indexWhere((m) => m.userId == userId);
+    final next = AlbumMember(
+      userId: userId,
+      role: role,
+      state: 'active',
+      joinedEpoch: 1,
+    );
+    if (index >= 0) _members[index] = next;
+    return next;
+  }
+
+  @override
+  Future<AlbumRekeyResult> rekey(
+    String albumId, {
+    required int expectedEpoch,
+    required String reason,
+    List<String> remove = const <String>[],
+    String? nameCt,
+    String? nameAlg,
+    required List<AlbumKeyEnvelope> envelopes,
+  }) async {
+    rekeyCalls++;
+    final index = _albums.indexWhere((a) => a.albumId == albumId);
+    final rotated = reason != 'member_added';
+    final current = _albums[index];
+    final next = Album(
+      albumId: current.albumId,
+      nameCt: nameCt ?? current.nameCt,
+      nameAlg: nameAlg ?? current.nameAlg,
+      keyEpoch: rotated ? current.keyEpoch + 1 : current.keyEpoch,
+      role: current.role,
+      itemCount: current.itemCount,
+      memberCount: current.memberCount,
+      state: current.state,
+      akWrapped: current.akWrapped,
+    );
+    _albums[index] = next;
+    pending = const <AlbumKeyRequest>[];
+    return AlbumRekeyResult(
+      album: next,
+      keyEpoch: next.keyEpoch,
+      rotated: rotated,
+      removed: remove.length,
+      envelopes: envelopes.length,
+    );
+  }
+
+  @override
+  Future<List<AlbumKeyEnvelope>> keys(String albumId) async =>
+      const <AlbumKeyEnvelope>[];
+
+  @override
+  Future<List<AlbumKeyRequest>> keyRequests(String albumId) async => pending;
 }
 
-Future<Sodium> _initSodium() {
+Future<SodiumSumo> _initSodium() {
   final override = Platform.environment['WT_LIBSODIUM'];
   final name = override == null || override.isEmpty ? 'libsodium.so' : override;
-  return SodiumInit.init(() => DynamicLibrary.open(name));
+  return SodiumSumoInit.init(() => DynamicLibrary.open(name));
 }
 
 Uint8List _seal(

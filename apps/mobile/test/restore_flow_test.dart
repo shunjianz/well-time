@@ -45,13 +45,24 @@ void main() {
   final Uint8List lk = Uint8List.fromList(
     List<int>.generate(32, (i) => (i * 13 + 9) & 0xff),
   );
+  // UK 私钥信封：本用例不涉及相册信封，只需要"解锁会话能把它一起打开"。
+  final Uint8List ukPriv = Uint8List.fromList(
+    List<int>.generate(32, (i) => (i * 19 + 11) & 0xff),
+  );
+  final Uint8List ukPub = Uint8List.fromList(
+    List<int>.generate(32, (i) => (i * 23 + 13) & 0xff),
+  );
   const String userId = 'U1SERAAAAAAAAAAA';
   const String libraryId = 'L1BRARYAAAAAAAAA';
 
   test('恢复码 → MK → LK：换机后能重新打开库钥匙', () {
     final mkEnvelope = _seal(
       sodium,
-      key: hkdfSha256(ikm: entropy, info: kdfInfo(kInfoKekRecovery), length: 32),
+      key: hkdfSha256(
+        ikm: entropy,
+        info: kdfInfo(kInfoKekRecovery),
+        length: 32,
+      ),
       plain: mk,
       aad: EnvelopeAad.mkEnvelope(userId, kMkKdfIdRecovery),
     );
@@ -60,6 +71,12 @@ void main() {
       key: mk,
       plain: lk,
       aad: EnvelopeAad.libraryKey(userId, libraryId),
+    );
+    final ukPrivWrapped = _seal(
+      sodium,
+      key: mk,
+      plain: ukPriv,
+      aad: EnvelopeAad.ukEnvelope(userId),
     );
 
     final session = UnlockSession(
@@ -74,6 +91,8 @@ void main() {
       libraryId: libraryId,
       mkEnvelope: mkEnvelope,
       lkWrapped: lkWrapped,
+      ukPrivWrapped: ukPrivWrapped,
+      ukPub: ukPub,
     );
     expect(session.isUnlocked, isTrue);
     expect(session.libraryId, libraryId);
@@ -95,6 +114,8 @@ void main() {
         libraryId: libraryId,
         mkEnvelope: mkEnvelope,
         lkWrapped: lkWrapped,
+        ukPrivWrapped: ukPrivWrapped,
+        ukPub: ukPub,
       ),
       throwsA(isA<UnlockException>()),
     );
@@ -112,7 +133,11 @@ void main() {
     // 1) 服务端下发的东西：MK 信封 + 库信封（都只有密文）
     final mkEnvelope = _seal(
       sodium,
-      key: hkdfSha256(ikm: entropy, info: kdfInfo(kInfoKekRecovery), length: 32),
+      key: hkdfSha256(
+        ikm: entropy,
+        info: kdfInfo(kInfoKekRecovery),
+        length: 32,
+      ),
       plain: mk,
       aad: EnvelopeAad.mkEnvelope(userId, kMkKdfIdRecovery),
     );
@@ -132,6 +157,13 @@ void main() {
       libraryId: libraryId,
       mkEnvelope: mkEnvelope,
       lkWrapped: lkWrapped,
+      ukPrivWrapped: _seal(
+        sodium,
+        key: mk,
+        plain: ukPriv,
+        aad: EnvelopeAad.ukEnvelope(userId),
+      ),
+      ukPub: ukPub,
     );
 
     // 2) 一个 Live Photo 的三种原始资源 + 两档派生变体，全部按契约加密
@@ -463,11 +495,7 @@ class _FakeApi implements LibraryReadApi {
 
   @override
   Future<ChangeBatch> fetchChanges({int? since, int limit = 500}) async =>
-      const ChangeBatch(
-        changes: <ChangeEntry>[],
-        nextSeq: 0,
-        hasMore: false,
-      );
+      const ChangeBatch(changes: <ChangeEntry>[], nextSeq: 0, hasMore: false);
 }
 
 /// 假取字节：按 URL 返回预置密文（`mem://asset/role/variant`）。

@@ -19,12 +19,16 @@ class AssetTile extends StatefulWidget {
     required this.selected,
     required this.onTap,
     required this.onLongPress,
+    this.fileKey,
   });
 
   final LibraryAsset asset;
 
   /// 可能为空：只读页面（未接媒体服务）不显示真图。
   final LibraryMediaService? media;
+
+  /// 共享相册条目的素材钥匙（用 AK 解开 `wrappedFk` 得到）；为空则按本人库钥匙取。
+  final Uint8List? fileKey;
 
   /// 是否处于多选模式（显示选择圈）。
   final bool selectionMode;
@@ -57,7 +61,9 @@ class _AssetTileState extends State<AssetTile> {
 
   void _load() {
     final media = widget.media;
-    _thumb = media == null ? null : media.thumbnail(widget.asset);
+    _thumb = media == null
+        ? null
+        : media.thumbnail(widget.asset, fileKey: widget.fileKey);
   }
 
   @override

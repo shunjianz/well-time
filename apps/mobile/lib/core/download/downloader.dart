@@ -86,11 +86,15 @@ class AssetDownloader {
   /// 传了就必须一致，否则按"校验不通过"处理，绝不把可疑内容交给播放器。
   Future<DownloadedAsset> download({
     required LibraryAsset asset,
-    required Uint8List libraryKey,
+    Uint8List? libraryKey,
+    Uint8List? fileKey,
     String resourceRole = 'photo',
     String variant = 'original',
     Uint8List? expectedPlaintextSha256,
   }) async {
+    if (libraryKey == null && fileKey == null) {
+      throw const DecryptException('缺少解密钥匙');
+    }
     final slots = await api.fetchSlots(<SlotRequest>[
       SlotRequest(
         assetId: asset.assetId,
@@ -128,11 +132,18 @@ class AssetDownloader {
     }
 
     // 降档槽位要按**实际变体**派生密钥：thumb 缺席时服务端给的是 preview。
-    final key = deriveFileKey(
-      libraryKey: libraryKey,
-      dedupeTagHex: asset.dedupeTag,
-      variant: slot.variant,
-    );
+    //
+    // 两种取钥匙方式：本人的库（`LK` + dedupeTag）与**相册条目**（AK 解开的 `FK`，
+    // 跨账号共享时只有这条路可用，§8.0.3）。给了 `fileKey` 就直接用它派生变体。
+    final key = fileKey != null
+        ? (slot.variant == 'original'
+              ? fileKey
+              : deriveFkVariant(fk: fileKey, variant: slot.variant))
+        : deriveFileKey(
+            libraryKey: libraryKey!,
+            dedupeTagHex: asset.dedupeTag,
+            variant: slot.variant,
+          );
     final Uint8List plaintext;
     try {
       plaintext = await decrypter.decrypt(

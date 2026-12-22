@@ -28,6 +28,11 @@ func TestAAD_Encoding(t *testing.T) {
 			want: []byte("ak\x00M2KXQ7T3ZP8VA9H4\x003\x00K7Q2M9XZ4T8V1PNB"),
 		},
 		{
+			name: "uk 私钥信封",
+			got:  AADUKPrivate("9H4M2KXQ7T3ZP8VA"),
+			want: []byte("uk\x009H4M2KXQ7T3ZP8VA"),
+		},
+		{
 			name: "item 引用信封",
 			got:  AADAlbumItem("M2KXQ7T3ZP8VA9H4", "9H4M2KXQ7T3ZP8VA", 7),
 			want: []byte("item\x00M2KXQ7T3ZP8VA9H4\x009H4M2KXQ7T3ZP8VA\x007"),

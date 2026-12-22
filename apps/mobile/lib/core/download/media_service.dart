@@ -37,7 +37,10 @@ class LibraryMediaService {
   int get cachedCount => _cache.length;
 
   /// 取一张缩略图；未解锁、无缩略图或解密失败都返回 null（界面画占位块，不报错）。
-  Future<Uint8List?> thumbnail(LibraryAsset asset) {
+  ///
+  /// [fileKey] 是"相册条目"场景的钥匙：共享相册里的素材不属于我自己的库，
+  /// 只能先用 AK 解开条目里的 `wrappedFk` 再取图（§8.0.3）。
+  Future<Uint8List?> thumbnail(LibraryAsset asset, {Uint8List? fileKey}) {
     final cached = _cache.remove(asset.assetId);
     if (cached != null) {
       // 命中即刷新 LRU 顺序（Map 的插入顺序就是 LRU 顺序）。
@@ -50,21 +53,28 @@ class LibraryMediaService {
     final running = _inflight[asset.assetId];
     if (running != null) return running;
 
-    final future = _loadThumb(asset);
+    final future = _loadThumb(asset, fileKey);
     _inflight[asset.assetId] = future;
     return future;
   }
 
-  Future<Uint8List?> _loadThumb(LibraryAsset asset) async {
+  Future<Uint8List?> _loadThumb(LibraryAsset asset, Uint8List? fileKey) async {
     try {
-      if (!session.isUnlocked) return null;
-      final downloaded = await session.withLibraryKey(
-        (lk) => downloader.download(
-          asset: asset,
-          libraryKey: lk,
-          variant: asset.variants.contains('thumb') ? 'thumb' : 'preview',
-        ),
-      );
+      if (!session.isUnlocked && fileKey == null) return null;
+      final variant = asset.variants.contains('thumb') ? 'thumb' : 'preview';
+      final downloaded = fileKey != null
+          ? await downloader.download(
+              asset: asset,
+              fileKey: fileKey,
+              variant: variant,
+            )
+          : await session.withLibraryKey(
+              (lk) => downloader.download(
+                asset: asset,
+                libraryKey: lk,
+                variant: variant,
+              ),
+            );
       _put(asset.assetId, downloaded.bytes);
       return downloaded.bytes;
     } catch (_) {

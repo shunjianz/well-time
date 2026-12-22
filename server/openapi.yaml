@@ -633,6 +633,234 @@ paths:
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
         '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/members:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 成员列表（含待接受的邀请与各自的 ukPub）
+      description: |
+        任一 active 成员可见。每行带 `ukPub`：成员之间用它把当前 `AK` 封成对方的信封
+        （`ecies-x25519-hkdf-1`），服务端只中转密文。`keyPending=true` 表示这人还缺信封。
+      responses:
+        '200':
+          description: 成员列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AlbumMember' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    post:
+      summary: 邀请成员（仅 owner；按手机号定位账号）
+      description: |
+        只落一行 `state='invited'` 的成员行，**不含任何密钥材料**（§8.4.2）。
+        对方接受后，任一位在线成员用他的 `ukPub` 把当前 `AK` 封装提交给 `POST /albums/{id}/rekey`。
+        待接受的邀请也占成员名额（上限 20）。没有独立的"移除成员"接口：移出必须走 rekey。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, role]
+              properties:
+                phone:
+                  type: string
+                  description: 手机号（服务端归一成 E.164 后只做 HMAC 索引）。
+                role:
+                  type: string
+                  enum: [view, upload]
+      responses:
+        '200':
+          description: 邀请结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumMember' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/members:accept:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 接受邀请（被邀请者自己调用）
+      description: |
+        置 `active` 并写入 `joined_epoch`：`history_policy=full` 时为 1；`from_join` 时为 `key_epoch+1`
+        （因此接受后仍看不到加入前的内容，直到所有者换代）。本接口不发钥匙。
+      responses:
+        '200':
+          description: 相册
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/Album' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/members/{uid}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+      - name: uid
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    patch:
+      summary: 改权限（仅 owner；view ↔ upload，不换密钥）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role]
+              properties:
+                role: { type: string, enum: [view, upload] }
+      responses:
+        '200':
+          description: 成员
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumMember' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/rekey:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 成员变更与 AK 轮换的唯一入口（原子提交）
+      description: |
+        两类语义（§8.4.3）：
+        - **A 类只补信封**：`reason=member_added` 且不移出任何已加入成员。epoch 不变，任一 active 成员可提交。
+        - **B 类换锁**：移出已加入成员 / `from_join` 加入 / `owner_request`。epoch+1 + 覆盖全部在册成员的信封
+          + 新相册名，仅 owner 可提交；缺一条信封即 412（不留"换了锁却没给人配新钥匙"的半死状态）。
+
+        `expectedEpoch` 必须等于当前 epoch，否则 `ALBUM_EPOCH_CONFLICT`(409)。
+        **已有 `album_items` 不重封**：每条引用记着自己加入时的 epoch，用当时的 AK 就能解开。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedEpoch, reason, envelopes]
+              properties:
+                expectedEpoch: { type: integer }
+                reason:
+                  type: string
+                  enum: [member_added, from_join, member_removed, owner_request]
+                remove:
+                  type: array
+                  items: { $ref: '#/components/schemas/ResourceId' }
+                  description: 要移出的成员（不能是 owner）；待接受的邀请也走这里。
+                nameCt:
+                  type: string
+                  format: byte
+                  description: 用新 epoch 的 AK 重加密后的相册名（B 类必填）。
+                nameAlg: { type: string, default: xchacha20p1305-1 }
+                envelopes:
+                  type: array
+                  items: { $ref: '#/components/schemas/AlbumKeyEnvelopeInput' }
+      responses:
+        '200':
+          description: 轮换结果
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumRekeyResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /albums/{id}/keys:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 我在该相册的全部 AK 信封（只含 epoch >= joined_epoch）
+      responses:
+        '200':
+          description: 信封列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AlbumKeyEnvelope' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/key-requests:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 待补信封的待办（任一在线成员可代劳）
+      description: |
+        不落表、按 `joined_epoch` 与已有信封实时计算差集，因此不会出现"状态漂移的残留待办"。
+        `reason=member_accepted` 表示补齐即可（任一成员能做）；`reason=epoch_advanced` 表示要等所有者换代。
+      responses:
+        '200':
+          description: 待办列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/AlbumKeyRequest' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
   /library/assets:
     get:
       summary: 云图库宫格分页（按天分组 / 按来源与设备筛选）
@@ -959,6 +1187,7 @@ components:
         - ALBUM_FORBIDDEN
         - ALBUM_FROZEN
         - ALBUM_MEMBER_LIMIT
+        - ALBUM_INVITEE_NOT_FOUND
         - STORY_FORBIDDEN
         - STORY_NOT_IN_ALBUM
         - ALBUM_ITEM_LIMIT
@@ -1485,7 +1714,8 @@ components:
           description: 回收站剩余天数（相册 30 天）。
     AlbumMember:
       type: object
-      required: [userId, role, state, joinedEpoch]
+      description: 成员（含待接受的邀请）。`ukPub` 是公开的 X25519 身份公钥，用于封装 AK 信封。
+      required: [userId, role, state, joinedEpoch, ukPub]
       properties:
         userId:
           $ref: '#/components/schemas/ResourceId'
@@ -1497,6 +1727,18 @@ components:
           enum: [invited, active, removed, left]
         joinedEpoch:
           type: integer
+          description: 从哪个 epoch 起可见（`from_join` 过滤依据）。
+        isSelf: { type: boolean }
+        isOwner: { type: boolean }
+        joinedAt: { type: string, format: date-time }
+        invitedAt: { type: string, format: date-time }
+        ukPub:
+          type: string
+          format: byte
+          description: 成员的 X25519 公钥（base64，32 字节）；代补信封时用它做 ECIES 包裹。
+        keyPending:
+          type: boolean
+          description: 该成员当前还缺信封（等任一在线成员代补，或等所有者换代）。
     AlbumItem:
       type: object
       description: 相册条目 = 一条引用。移除只删引用，不删素材、不释放配额（§8.10）。
@@ -1706,6 +1948,47 @@ components:
           enum: [xchacha20p1305-lk-1, ecies-x25519-hkdf-1, x25519-xsalsa20poly1305-seal-1]
         historyPolicy: { type: string, enum: [full, from_join], default: full }
         accessMode: { type: string, enum: [members, members_and_password], default: members }
+
+    AlbumKeyEnvelope:
+      type: object
+      required: [epoch, wrappedAk, alg]
+      properties:
+        epoch: { type: integer }
+        wrappedAk: { type: string, format: byte, description: 该 epoch 的 AK 被本人 UK 公钥包裹后的密文。 }
+        alg: { type: string, enum: [ecies-x25519-hkdf-1, xchacha20p1305-lk-1, x25519-xsalsa20poly1305-seal-1] }
+
+    AlbumKeyEnvelopeInput:
+      type: object
+      required: [userId, epoch, wrappedAk]
+      properties:
+        userId: { $ref: '#/components/schemas/ResourceId' }
+        epoch: { type: integer }
+        wrappedAk: { type: string, format: byte }
+        alg:
+          type: string
+          default: ecies-x25519-hkdf-1
+          enum: [ecies-x25519-hkdf-1, xchacha20p1305-lk-1, x25519-xsalsa20poly1305-seal-1]
+
+    AlbumKeyRequest:
+      type: object
+      required: [userId, epoch, reason]
+      properties:
+        userId: { $ref: '#/components/schemas/ResourceId' }
+        epoch: { type: integer }
+        reason:
+          type: string
+          enum: [member_accepted, epoch_advanced]
+          description: member_accepted=补齐即可（任一成员能做）；epoch_advanced=要先换代（仅 owner）。
+
+    AlbumRekeyResult:
+      type: object
+      required: [album, keyEpoch, rotated, removed, envelopes]
+      properties:
+        album: { $ref: '#/components/schemas/Album' }
+        keyEpoch: { type: integer }
+        rotated: { type: boolean, description: true 表示这次请求推进了 epoch（B 类换锁）。 }
+        removed: { type: integer }
+        envelopes: { type: integer }
 
     AlbumItemView:
       type: object

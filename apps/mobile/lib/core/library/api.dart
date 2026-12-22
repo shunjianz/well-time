@@ -20,6 +20,9 @@ abstract class ApiTransport {
 
   /// POST JSON，返回外壳里的 `data`。
   Future<Object?> post(String path, {required Object body});
+
+  /// PATCH JSON，返回外壳里的 `data`（改权限等局部更新）。
+  Future<Object?> patch(String path, {required Object body});
 }
 
 /// 服务端下发的错误（§7.5）：`code` 是稳定机器码，界面按码映射文案。
@@ -75,6 +78,10 @@ class IoApiTransport implements ApiTransport {
   @override
   Future<Object?> post(String path, {required Object body}) =>
       _send('POST', path, body: body);
+
+  @override
+  Future<Object?> patch(String path, {required Object body}) =>
+      _send('PATCH', path, body: body);
 
   Future<Object?> _send(
     String method,

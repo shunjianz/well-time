@@ -29,6 +29,11 @@ class EnvelopeAad {
   /// `lk\x00<userId>\x00<libraryId>`
   static Uint8List libraryKey(String userId, String libraryId) => _build('lk', [userId, libraryId]);
 
+  /// `uk\x00<userId>`：`UK` 私钥封装（`users.uk_priv_wrapped`）。
+  ///
+  /// 相册成员信封用 `UK` 公钥做 ECIES，因此接收方必须先能取出自己的 `UK` 私钥。
+  static Uint8List ukEnvelope(String userId) => _build('uk', [userId]);
+
   /// `ak\x00<albumId>\x00<epoch>\x00<userId>`
   static Uint8List albumKey(String albumId, int epoch, String userId) =>
       _build('ak', [albumId, epoch.toString(), userId]);

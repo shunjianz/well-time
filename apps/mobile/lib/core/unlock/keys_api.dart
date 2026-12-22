@@ -16,6 +16,8 @@ class KeysEnvelope {
     required this.mkEnvelopeRecovery,
     required this.libraryId,
     required this.lkWrapped,
+    required this.ukPrivWrapped,
+    required this.ukPub,
   });
 
   final String userId;
@@ -29,10 +31,18 @@ class KeysEnvelope {
   /// `LK` 被 `MK` 包裹后的字节（nonce ‖ ciphertext）。
   final Uint8List lkWrapped;
 
+  /// `UK` 私钥被 `MK` 包裹后的字节：解开成员信封要用它（§8.4.2）。
+  final Uint8List ukPrivWrapped;
+
+  /// 本人的 `UK` 公钥（32B，公开）。
+  final Uint8List ukPub;
+
   factory KeysEnvelope.fromJson(Map<String, Object?> json) {
     final userId = json['userId'];
     final mk = json['mkEnvelopeRecovery'];
     final library = json['library'];
+    final ukPriv = json['ukPrivWrapped'];
+    final ukPub = json['ukPub'];
     if (userId is! String || userId.isEmpty) {
       throw const FormatException('密钥接口缺少 userId');
     }
@@ -41,6 +51,12 @@ class KeysEnvelope {
     }
     if (library is! Map<String, Object?>) {
       throw const FormatException('账号还没有云图库，无法解锁');
+    }
+    if (ukPriv is! String || ukPriv.isEmpty) {
+      throw const FormatException('账号缺少身份密钥信封，无法解锁共享相册');
+    }
+    if (ukPub is! String || ukPub.isEmpty) {
+      throw const FormatException('账号缺少身份公钥，无法解锁共享相册');
     }
     final libraryId = library['libraryId'];
     final lkWrapped = library['lkWrapped'];
@@ -55,6 +71,8 @@ class KeysEnvelope {
       mkEnvelopeRecovery: base64.decode(mk),
       libraryId: libraryId,
       lkWrapped: base64.decode(lkWrapped),
+      ukPrivWrapped: base64.decode(ukPriv),
+      ukPub: base64.decode(ukPub),
     );
   }
 }

@@ -38,10 +38,7 @@ class UnlockException implements Exception {
 
 /// 一次解锁会话：持有 `MK` 与 `LK`，负责打开两层信封、派生素材密钥。
 class UnlockSession {
-  UnlockSession({
-    required this.sodium,
-    required this.autoLockAfter,
-  });
+  UnlockSession({required this.sodium, required this.autoLockAfter});
 
   static const int _keyBytes = kKeyBytes;
   static const int _nonceBytes = kAeadNonceBytes;
@@ -54,6 +51,8 @@ class UnlockSession {
 
   Uint8List? _mk;
   Uint8List? _lk;
+  Uint8List? _ukPriv;
+  Uint8List? _ukPub;
   String? _userId;
   String? _libraryId;
   DateTime? _lastUsedAt;
@@ -65,6 +64,17 @@ class UnlockSession {
   String? get userId => _userId;
   String? get libraryId => _libraryId;
 
+  /// 本人的 `UK` 公钥（32B，公开）：给别人封装我的相册信封时用。
+  Uint8List? get ukPub => _ukPub;
+
+  /// 本人的 `UK` 私钥（32B）：解开"别人封给我的"相册信封时用，锁定即抹掉。
+  Uint8List get ukPriv {
+    final key = _ukPriv;
+    if (key == null || !isUnlocked) throw const LockedException();
+    touch();
+    return key;
+  }
+
   /// 是否因超时而需要重新解锁。
   bool get isExpired {
     final at = _lastUsedAt;
@@ -74,14 +84,16 @@ class UnlockSession {
 
   /// 用恢复码熵打开两层信封：`MK` ← `mk_envelope_recovery`，`LK` ← `lk_wrapped`（§6.3.3）。
   ///
-  /// 两层信封的字节布局一致（`nonce(24) ‖ ciphertext`），AAD 不同：
-  /// `mk` 用 [EnvelopeAad.mkEnvelope]，`lk` 用 [EnvelopeAad.libraryKey]。
+  /// 同时打开 `UK` 私钥信封（`uk_priv_wrapped`，AAD `uk\0<userId>`）：相册成员的信封
+  /// 是用对方 `UK` 公钥做的 ECIES，没有 `UK` 私钥就解不开自己那份（§8.4.2）。
   void unlockWithRecoveryCode({
     required Uint8List entropy,
     required String userId,
     required String libraryId,
     required Uint8List mkEnvelope,
     required Uint8List lkWrapped,
+    required Uint8List ukPrivWrapped,
+    required Uint8List ukPub,
   }) {
     if (entropy.length != _keyBytes) {
       throw const UnlockException('恢复码不正确');
@@ -99,11 +111,17 @@ class UnlockSession {
     }
 
     final Uint8List lk;
+    final Uint8List ukPriv;
     try {
       lk = _openEnvelope(
         key: mk,
         envelope: lkWrapped,
         aad: EnvelopeAad.libraryKey(userId, libraryId),
+      );
+      ukPriv = _openEnvelope(
+        key: mk,
+        envelope: ukPrivWrapped,
+        aad: EnvelopeAad.ukEnvelope(userId),
       );
     } catch (_) {
       wipe(mk);
@@ -113,6 +131,8 @@ class UnlockSession {
     lock();
     _mk = mk;
     _lk = lk;
+    _ukPriv = ukPriv;
+    _ukPub = Uint8List.fromList(ukPub);
     _userId = userId;
     _libraryId = libraryId;
     touch();
@@ -162,8 +182,12 @@ class UnlockSession {
   void lock() {
     wipe(_mk);
     wipe(_lk);
+    wipe(_ukPriv);
+    wipe(_ukPub);
     _mk = null;
     _lk = null;
+    _ukPriv = null;
+    _ukPub = null;
     _userId = null;
     _libraryId = null;
     _lastUsedAt = null;

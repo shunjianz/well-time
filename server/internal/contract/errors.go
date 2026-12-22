@@ -48,6 +48,7 @@ const (
 	CodeAlbumForbidden             ErrorCode = "ALBUM_FORBIDDEN"
 	CodeAlbumFrozen                ErrorCode = "ALBUM_FROZEN"
 	CodeAlbumMemberLimit           ErrorCode = "ALBUM_MEMBER_LIMIT"
+	CodeAlbumInviteeNotFound       ErrorCode = "ALBUM_INVITEE_NOT_FOUND"
 	CodeStoryForbidden             ErrorCode = "STORY_FORBIDDEN"
 	CodeStoryNotInAlbum            ErrorCode = "STORY_NOT_IN_ALBUM"
 	CodeAlbumItemLimit             ErrorCode = "ALBUM_ITEM_LIMIT"
@@ -93,6 +94,7 @@ var errorCatalog = []ErrorDef{
 	{CodeAlbumForbidden, 403, false, false, "没有该相册的访问权限"},
 	{CodeAlbumFrozen, 423, false, false, "相册已被冻结"},
 	{CodeAlbumMemberLimit, 409, false, false, "相册成员数量已达上限"},
+	{CodeAlbumInviteeNotFound, 404, false, false, "这个手机号还没有注册娓娓时光"},
 	{CodeStoryForbidden, 403, false, false, "没有该故事的编辑权限"},
 	{CodeStoryNotInAlbum, 409, false, false, "故事不属于该相册"},
 	{CodeAlbumItemLimit, 409, false, false, "相册条目数量已达上限"},

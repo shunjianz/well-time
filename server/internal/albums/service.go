@@ -65,12 +65,15 @@ var (
 type Deps struct {
 	Pool    *pgxpool.Pool
 	Queries *dbgen.Queries
+	// PhoneKey 是手机号 HMAC 索引键（k_phone）：邀请成员时用它把号码解析成账号。
+	PhoneKey []byte
 }
 
 // Service 实现相册容器与引用。
 type Service struct {
-	pool *pgxpool.Pool
-	q    *dbgen.Queries
+	pool     *pgxpool.Pool
+	q        *dbgen.Queries
+	phoneKey []byte
 }
 
 // NewService 构造相册服务。
@@ -78,7 +81,10 @@ func NewService(d Deps) (*Service, error) {
 	if d.Pool == nil || d.Queries == nil {
 		return nil, errors.New("相册服务依赖不完整")
 	}
-	return &Service{pool: d.Pool, q: d.Queries}, nil
+	if len(d.PhoneKey) != 32 {
+		return nil, errors.New("相册服务缺少 k_phone（32 字节）")
+	}
+	return &Service{pool: d.Pool, q: d.Queries, phoneKey: d.PhoneKey}, nil
 }
 
 // Album 是相册的读模型（列表与详情共用）。
@@ -243,13 +249,13 @@ func insertOwnerParams(row dbgen.Albums) dbgen.InsertAlbumMemberParams {
 	}
 }
 
-// List 拉「我创建的 / 我加入的」。
+// List 拉「我创建的 / 我加入的 / 待接受的邀请」。
 func (s *Service) List(ctx context.Context, userID, scope string) ([]Album, error) {
 	if scope == "" {
 		scope = "created"
 	}
-	if scope != "created" && scope != "joined" {
-		return nil, badRequest(fmt.Sprintf("scope 只支持 created / joined，实际 %q", scope))
+	if scope != "created" && scope != "joined" && scope != "invited" {
+		return nil, badRequest(fmt.Sprintf("scope 只支持 created / joined / invited，实际 %q", scope))
 	}
 	rows, err := s.q.ListAlbumsForUser(ctx, dbgen.ListAlbumsForUserParams{
 		UserID: userID, Scope: scope, RowLimit: 200,
@@ -320,7 +326,7 @@ func (s *Service) Detail(ctx context.Context, userID, albumID string) (Album, er
 	item := Album{
 		AlbumID: row.ID, NameCT: encodeB64(row.NameCt), NameAlg: row.NameAlg,
 		KeyEpoch: row.KeyEpoch, History: row.HistoryPolicy, AccessMode: row.AccessMode,
-		Role: row.MemberRole, ItemCount: int64(row.ItemCount), MemberCount: row.MemberCount,
+		Role: row.MemberRole, ItemCount: row.VisibleItemCount, MemberCount: row.MemberCount,
 		State: row.State, CreatedAt: formatTSP(row.CreatedAt), UpdatedAt: formatTSP(row.UpdatedAt),
 	}
 	if row.CoverAssetID.Valid {
@@ -538,7 +544,7 @@ func (s *Service) Items(ctx context.Context, userID, albumID, cursor string, lim
 		beforeID = pgtype.Text{String: id, Valid: true}
 	}
 	rows, err := s.q.ListAlbumItemsWithAssets(ctx, dbgen.ListAlbumItemsWithAssetsParams{
-		AlbumID: albumID, RowLimit: int32(limit + 1), BeforeAt: beforeAt, BeforeID: beforeID,
+		UserID: userID, AlbumID: albumID, RowLimit: int32(limit + 1), BeforeAt: beforeAt, BeforeID: beforeID,
 	})
 	if err != nil {
 		return ItemsPage{}, httpkit.NewError(contract.CodeInternal, err)

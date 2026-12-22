@@ -46,6 +46,41 @@ abstract class AlbumsApi {
 
   /// 彻底删除相册。
   Future<void> purge(String albumId);
+
+  // ---- 成员与 AK 信封（§8.4.2、§8.4.3）----
+
+  /// 邀请成员（仅 owner；按手机号定位账号）。
+  Future<AlbumMember> invite(
+    String albumId, {
+    required String phone,
+    required String role,
+  });
+
+  /// 成员列表（含待接受的邀请与各自的 ukPub）。
+  Future<List<AlbumMember>> members(String albumId);
+
+  /// 接受邀请（被邀请者自己调用）。
+  Future<Album> acceptInvite(String albumId);
+
+  /// 改权限（仅 owner；view ↔ upload，不换密钥）。
+  Future<AlbumMember> updateRole(String albumId, String userId, String role);
+
+  /// 轮换 / 补信封：**成员变更的唯一入口**。
+  Future<AlbumRekeyResult> rekey(
+    String albumId, {
+    required int expectedEpoch,
+    required String reason,
+    List<String> remove = const <String>[],
+    String? nameCt,
+    String? nameAlg,
+    required List<AlbumKeyEnvelope> envelopes,
+  });
+
+  /// 我在该相册的全部 AK 信封。
+  Future<List<AlbumKeyEnvelope>> keys(String albumId);
+
+  /// 待补信封的待办。
+  Future<List<AlbumKeyRequest>> keyRequests(String albumId);
 }
 
 /// HTTP 实现。
@@ -136,20 +171,124 @@ class HttpAlbumsApi implements AlbumsApi {
   }
 
   @override
-  Future<Album> trash(String albumId) async =>
-      Album.fromJson(
-        _asMap(await transport.post('albums/$albumId/trash', body: const <String, Object?>{})),
-      );
+  Future<Album> trash(String albumId) async => Album.fromJson(
+    _asMap(
+      await transport.post(
+        'albums/$albumId/trash',
+        body: const <String, Object?>{},
+      ),
+    ),
+  );
 
   @override
-  Future<Album> restore(String albumId) async =>
-      Album.fromJson(
-        _asMap(await transport.post('albums/$albumId/restore', body: const <String, Object?>{})),
-      );
+  Future<Album> restore(String albumId) async => Album.fromJson(
+    _asMap(
+      await transport.post(
+        'albums/$albumId/restore',
+        body: const <String, Object?>{},
+      ),
+    ),
+  );
 
   @override
   Future<void> purge(String albumId) async {
-    await transport.post('albums/$albumId/purge', body: const <String, Object?>{});
+    await transport.post(
+      'albums/$albumId/purge',
+      body: const <String, Object?>{},
+    );
+  }
+
+  @override
+  Future<AlbumMember> invite(
+    String albumId, {
+    required String phone,
+    required String role,
+  }) async {
+    final data = await transport.post(
+      'albums/$albumId/members',
+      body: <String, Object?>{'phone': phone, 'role': role},
+    );
+    return AlbumMember.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<List<AlbumMember>> members(String albumId) async {
+    final data = await transport.get('albums/$albumId/members');
+    final items = _asMap(data)['items'];
+    if (items is! List) return const <AlbumMember>[];
+    return items
+        .whereType<Map<String, Object?>>()
+        .map(AlbumMember.fromJson)
+        .toList(growable: false);
+  }
+
+  @override
+  Future<Album> acceptInvite(String albumId) async => Album.fromJson(
+    _asMap(
+      await transport.post(
+        'albums/$albumId/members:accept',
+        body: const <String, Object?>{},
+      ),
+    ),
+  );
+
+  @override
+  Future<AlbumMember> updateRole(
+    String albumId,
+    String userId,
+    String role,
+  ) async {
+    final data = await transport.patch(
+      'albums/$albumId/members/$userId',
+      body: <String, Object?>{'role': role},
+    );
+    return AlbumMember.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumRekeyResult> rekey(
+    String albumId, {
+    required int expectedEpoch,
+    required String reason,
+    List<String> remove = const <String>[],
+    String? nameCt,
+    String? nameAlg,
+    required List<AlbumKeyEnvelope> envelopes,
+  }) async {
+    final data = await transport.post(
+      'albums/$albumId/rekey',
+      body: <String, Object?>{
+        'expectedEpoch': expectedEpoch,
+        'reason': reason,
+        if (remove.isNotEmpty) 'remove': remove,
+        if (nameCt != null && nameCt.isNotEmpty) 'nameCt': nameCt,
+        if (nameAlg != null && nameAlg.isNotEmpty) 'nameAlg': nameAlg,
+        'envelopes': envelopes.map((e) => e.toJson()).toList(growable: false),
+      },
+    );
+    return AlbumRekeyResult.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<List<AlbumKeyEnvelope>> keys(String albumId) async {
+    final data = await transport.get('albums/$albumId/keys');
+    final items = _asMap(data)['items'];
+    if (items is! List) return const <AlbumKeyEnvelope>[];
+    return items
+        .whereType<Map<String, Object?>>()
+        .map(AlbumKeyEnvelope.fromJson)
+        .toList(growable: false);
+  }
+
+  @override
+  Future<List<AlbumKeyRequest>> keyRequests(String albumId) async {
+    final data = await transport.get('albums/$albumId/key-requests');
+    final items = _asMap(data)['items'];
+    if (items is! List) return const <AlbumKeyRequest>[];
+    return items
+        .whereType<Map<String, Object?>>()
+        .map(AlbumKeyRequest.fromJson)
+        .toList(growable: false);
   }
 }
 

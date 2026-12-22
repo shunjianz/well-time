@@ -11,6 +11,58 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acceptAlbumMember = `-- name: AcceptAlbumMember :execrows
+UPDATE album_members
+SET state = 'active', joined_epoch = $1, joined_at = now(), seq = seq + 1
+WHERE album_id = $2 AND user_id = $3 AND state = 'invited'
+`
+
+type AcceptAlbumMemberParams struct {
+	JoinedEpoch int32
+	AlbumID     string
+	UserID      string
+}
+
+// 接受邀请：置 active 并写入真实的 joined_epoch（full=1 / from_join=当前 epoch+1）。
+func (q *Queries) AcceptAlbumMember(ctx context.Context, arg AcceptAlbumMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, acceptAlbumMember, arg.JoinedEpoch, arg.AlbumID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const advanceAlbumEpoch = `-- name: AdvanceAlbumEpoch :one
+UPDATE albums
+SET key_epoch = key_epoch + 1,
+    name_ct = $1,
+    name_alg = $2,
+    updated_at = now(),
+    seq = seq + 1
+WHERE id = $3 AND key_epoch = $4 AND state = 'active'
+RETURNING key_epoch
+`
+
+type AdvanceAlbumEpochParams struct {
+	NameCt        []byte
+	NameAlg       string
+	ID            string
+	ExpectedEpoch int32
+}
+
+// 换锁的唯一写入口：必须命中期望 epoch，否则 0 行（调用方转 ALBUM_EPOCH_CONFLICT）。
+func (q *Queries) AdvanceAlbumEpoch(ctx context.Context, arg AdvanceAlbumEpochParams) (int32, error) {
+	row := q.db.QueryRow(ctx, advanceAlbumEpoch,
+		arg.NameCt,
+		arg.NameAlg,
+		arg.ID,
+		arg.ExpectedEpoch,
+	)
+	var key_epoch int32
+	err := row.Scan(&key_epoch)
+	return key_epoch, err
+}
+
 const countActiveAlbumItems = `-- name: CountActiveAlbumItems :one
 SELECT count(*)::bigint AS count FROM album_items WHERE album_id = $1 AND state = 'active'
 `
@@ -28,6 +80,39 @@ SELECT count(*)::bigint AS count FROM album_items WHERE album_id = $1 AND state 
 
 func (q *Queries) CountAlbumItems(ctx context.Context, albumID string) (int64, error) {
 	row := q.db.QueryRow(ctx, countAlbumItems, albumID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countAlbumKeyEnvelopesAtEpoch = `-- name: CountAlbumKeyEnvelopesAtEpoch :one
+SELECT count(*)::bigint AS count FROM album_key_envelopes
+WHERE album_id = $1 AND epoch = $2
+`
+
+type CountAlbumKeyEnvelopesAtEpochParams struct {
+	AlbumID string
+	Epoch   int32
+}
+
+// 轮换后自检用：某个 epoch 上一共有几条信封。
+func (q *Queries) CountAlbumKeyEnvelopesAtEpoch(ctx context.Context, arg CountAlbumKeyEnvelopesAtEpochParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlbumKeyEnvelopesAtEpoch, arg.AlbumID, arg.Epoch)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countAlbumMembers = `-- name: CountAlbumMembers :one
+
+SELECT count(*)::bigint AS count FROM album_members
+WHERE album_id = $1 AND state IN ('active', 'invited')
+`
+
+// ---------------------------------------------------------------- 成员邀请与轮换（Phase 1-2，§8.4.2 / §8.4.3）
+// 成员上限校验：待接受的邀请也占名额（否则可以无限堆积邀请）。
+func (q *Queries) CountAlbumMembers(ctx context.Context, albumID string) (int64, error) {
+	row := q.db.QueryRow(ctx, countAlbumMembers, albumID)
 	var count int64
 	err := row.Scan(&count)
 	return count, err
@@ -139,7 +224,9 @@ func (q *Queries) GetAlbum(ctx context.Context, id string) (Albums, error) {
 
 const getAlbumForMember = `-- name: GetAlbumForMember :one
 
-SELECT a.id, a.owner_user_id, a.name_ct, a.name_alg, a.key_epoch, a.history_policy, a.access_mode, a.pwd_salt, a.pwd_kdf, a.pwd_set_at, a.pwd_epoch_count, a.cover_asset_id, a.member_count, a.item_count, a.state, a.frozen_reason, a.trashed_at, a.purge_after, a.seq, a.created_at, a.updated_at, m.role AS member_role, m.joined_epoch AS member_joined_epoch
+SELECT a.id, a.owner_user_id, a.name_ct, a.name_alg, a.key_epoch, a.history_policy, a.access_mode, a.pwd_salt, a.pwd_kdf, a.pwd_set_at, a.pwd_epoch_count, a.cover_asset_id, a.member_count, a.item_count, a.state, a.frozen_reason, a.trashed_at, a.purge_after, a.seq, a.created_at, a.updated_at, m.role AS member_role, m.joined_epoch AS member_joined_epoch,
+  (SELECT count(*) FROM album_items i
+    WHERE i.album_id = a.id AND i.state = 'active' AND i.key_epoch >= m.joined_epoch)::bigint AS visible_item_count
 FROM albums a
 JOIN album_members m ON m.album_id = a.id AND m.user_id = $1 AND m.state = 'active'
 WHERE a.id = $2 AND a.state <> 'purged'
@@ -174,10 +261,12 @@ type GetAlbumForMemberRow struct {
 	UpdatedAt         pgtype.Timestamptz
 	MemberRole        string
 	MemberJoinedEpoch int32
+	VisibleItemCount  int64
 }
 
 // ---------------------------------------------------------------- 相册（Phase 1-1：owner 单成员）
-// 只有活跃成员能看到相册本体（后续邀请轮次里同一查询即可支持多成员）。
+// 只有活跃成员能看到相册本体；`visible_item_count` 按本人 joined_epoch 过滤
+// （from_join 成员看不到加入之前加入的条目，§8.4.2）。
 func (q *Queries) GetAlbumForMember(ctx context.Context, arg GetAlbumForMemberParams) (GetAlbumForMemberRow, error) {
 	row := q.db.QueryRow(ctx, getAlbumForMember, arg.UserID, arg.ID)
 	var i GetAlbumForMemberRow
@@ -205,12 +294,13 @@ func (q *Queries) GetAlbumForMember(ctx context.Context, arg GetAlbumForMemberPa
 		&i.UpdatedAt,
 		&i.MemberRole,
 		&i.MemberJoinedEpoch,
+		&i.VisibleItemCount,
 	)
 	return i, err
 }
 
 const getAlbumMember = `-- name: GetAlbumMember :one
-SELECT album_id, user_id, role, state, joined_epoch, invited_by, joined_at, left_at, seq FROM album_members WHERE album_id = $1 AND user_id = $2
+SELECT album_id, user_id, role, state, joined_epoch, invited_by, joined_at, left_at, seq, invited_at FROM album_members WHERE album_id = $1 AND user_id = $2
 `
 
 type GetAlbumMemberParams struct {
@@ -231,6 +321,7 @@ func (q *Queries) GetAlbumMember(ctx context.Context, arg GetAlbumMemberParams) 
 		&i.JoinedAt,
 		&i.LeftAt,
 		&i.Seq,
+		&i.InvitedAt,
 	)
 	return i, err
 }
@@ -261,6 +352,43 @@ func (q *Queries) InsertAlbumMember(ctx context.Context, arg InsertAlbumMemberPa
 		arg.InvitedBy,
 		arg.JoinedAt,
 		arg.Seq,
+	)
+	return err
+}
+
+const inviteAlbumMember = `-- name: InviteAlbumMember :exec
+INSERT INTO album_members (album_id, user_id, role, state, joined_epoch, invited_by, invited_at, seq)
+VALUES ($1, $2, $3, 'invited',
+        $4, $5, now(), 1)
+ON CONFLICT (album_id, user_id) DO UPDATE SET
+    role = EXCLUDED.role,
+    state = 'invited',
+    joined_epoch = EXCLUDED.joined_epoch,
+    invited_by = EXCLUDED.invited_by,
+    invited_at = now(),
+    joined_at = NULL,
+    left_at = NULL,
+    seq = album_members.seq + 1
+WHERE album_members.role <> 'owner'
+`
+
+type InviteAlbumMemberParams struct {
+	AlbumID     string
+	UserID      string
+	Role        string
+	JoinedEpoch int32
+	InvitedBy   pgtype.Text
+}
+
+// 邀请 / 重新邀请：只写成员行，**不写任何密钥材料**（信封由成员接受后由在线成员代补）。
+// 已存在的行（被移出过的旧成员、重复邀请）走 UPDATE：重置为 invited 并清掉 joined_at。
+func (q *Queries) InviteAlbumMember(ctx context.Context, arg InviteAlbumMemberParams) error {
+	_, err := q.db.Exec(ctx, inviteAlbumMember,
+		arg.AlbumID,
+		arg.UserID,
+		arg.Role,
+		arg.JoinedEpoch,
+		arg.InvitedBy,
 	)
 	return err
 }
@@ -343,17 +471,20 @@ SELECT
   ARRAY(SELECT DISTINCT af.variant FROM asset_files af WHERE af.asset_id = i.asset_id)::text[] AS variants
 FROM album_items i
 JOIN assets a ON a.id = i.asset_id AND a.state = 'active'
-WHERE i.album_id = $1
+JOIN album_members m ON m.album_id = i.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE i.album_id = $2
   AND i.state = 'active'
+  AND i.key_epoch >= m.joined_epoch
   AND (
-    $2::timestamptz IS NULL
-    OR (COALESCE(a.taken_at, a.created_at), a.id) < ($2::timestamptz, $3::char(16))
+    $3::timestamptz IS NULL
+    OR (COALESCE(a.taken_at, a.created_at), a.id) < ($3::timestamptz, $4::char(16))
   )
 ORDER BY sort_at DESC, i.asset_id DESC
-LIMIT $4
+LIMIT $5
 `
 
 type ListAlbumItemsWithAssetsParams struct {
+	UserID   string
 	AlbumID  string
 	BeforeAt pgtype.Timestamptz
 	BeforeID pgtype.Text
@@ -387,6 +518,7 @@ type ListAlbumItemsWithAssetsRow struct {
 // 相册内时间线（宫格同样用它）：排序键与云图库一致，素材被删后行由 worker 清掉。
 func (q *Queries) ListAlbumItemsWithAssets(ctx context.Context, arg ListAlbumItemsWithAssetsParams) ([]ListAlbumItemsWithAssetsRow, error) {
 	rows, err := q.db.Query(ctx, listAlbumItemsWithAssets,
+		arg.UserID,
 		arg.AlbumID,
 		arg.BeforeAt,
 		arg.BeforeID,
@@ -514,18 +646,38 @@ func (q *Queries) ListAlbumKeyEnvelopesForUserByAlbums(ctx context.Context, arg 
 }
 
 const listAlbumMembers = `-- name: ListAlbumMembers :many
-SELECT album_id, user_id, role, state, joined_epoch, invited_by, joined_at, left_at, seq FROM album_members WHERE album_id = $1 ORDER BY joined_at NULLS LAST, user_id
+SELECT m.album_id, m.user_id, m.role, m.state, m.joined_epoch, m.invited_by, m.joined_at, m.left_at, m.seq, m.invited_at, u.uk_pub
+FROM album_members m
+JOIN users u ON u.id = m.user_id
+WHERE m.album_id = $1 AND m.state IN ('active', 'invited')
+ORDER BY (m.role = 'owner') DESC, (m.state = 'invited'), m.joined_at NULLS LAST, m.invited_at, m.user_id
 `
 
-func (q *Queries) ListAlbumMembers(ctx context.Context, albumID string) ([]AlbumMembers, error) {
+type ListAlbumMembersRow struct {
+	AlbumID     string
+	UserID      string
+	Role        string
+	State       string
+	JoinedEpoch int32
+	InvitedBy   pgtype.Text
+	JoinedAt    pgtype.Timestamptz
+	LeftAt      pgtype.Timestamptz
+	Seq         int64
+	InvitedAt   pgtype.Timestamptz
+	UkPub       []byte
+}
+
+// 成员列表：带 `uk_pub`（成员的公开身份密钥，代补信封时用它做 ECIES 包裹）。
+// 排序：owner 在最前，已加入的按加入时间，待接受的按邀请时间；已移出/已退出的不出现。
+func (q *Queries) ListAlbumMembers(ctx context.Context, albumID string) ([]ListAlbumMembersRow, error) {
 	rows, err := q.db.Query(ctx, listAlbumMembers, albumID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []AlbumMembers{}
+	items := []ListAlbumMembersRow{}
 	for rows.Next() {
-		var i AlbumMembers
+		var i ListAlbumMembersRow
 		if err := rows.Scan(
 			&i.AlbumID,
 			&i.UserID,
@@ -536,6 +688,8 @@ func (q *Queries) ListAlbumMembers(ctx context.Context, albumID string) ([]Album
 			&i.JoinedAt,
 			&i.LeftAt,
 			&i.Seq,
+			&i.InvitedAt,
+			&i.UkPub,
 		); err != nil {
 			return nil, err
 		}
@@ -549,15 +703,16 @@ func (q *Queries) ListAlbumMembers(ctx context.Context, albumID string) ([]Album
 
 const listAlbumsForUser = `-- name: ListAlbumsForUser :many
 SELECT a.id, a.owner_user_id, a.name_ct, a.name_alg, a.key_epoch, a.history_policy, a.access_mode, a.pwd_salt, a.pwd_kdf, a.pwd_set_at, a.pwd_epoch_count, a.cover_asset_id, a.member_count, a.item_count, a.state, a.frozen_reason, a.trashed_at, a.purge_after, a.seq, a.created_at, a.updated_at, m.role AS member_role,
-  (SELECT count(*) FROM album_items i WHERE i.album_id = a.id AND i.state = 'active')::bigint AS active_item_count
+  (SELECT count(*) FROM album_items i
+    WHERE i.album_id = a.id AND i.state = 'active' AND i.key_epoch >= m.joined_epoch)::bigint AS active_item_count
 FROM albums a
 JOIN album_members m ON m.album_id = a.id
 WHERE m.user_id = $1
-  AND m.state = 'active'
   AND a.state = 'active'
   AND (
-    ($2::text = 'created' AND m.role = 'owner')
-    OR ($2::text = 'joined' AND m.role <> 'owner')
+    ($2::text = 'created' AND m.state = 'active' AND m.role = 'owner')
+    OR ($2::text = 'joined' AND m.state = 'active' AND m.role <> 'owner')
+    OR ($2::text = 'invited' AND m.state = 'invited')
   )
 ORDER BY a.updated_at DESC, a.id DESC
 LIMIT $3
@@ -595,8 +750,9 @@ type ListAlbumsForUserRow struct {
 	ActiveItemCount int64
 }
 
-// 「我创建的 / 我加入的」两栏：按角色切分，回收站与已删除的不出现。
-// item_count 直接取列（写入时在同一事务里重算），避免列表页每行一次子查询。
+// 「我创建的 / 我加入的 / 待接受的邀请」三栏：按角色与状态切分，回收站与已删除的不出现。
+// item_count 直接取列（写入时在同一事务里重算），避免列表页每行一次子查询；
+// 可见条目数按本人 joined_epoch 过滤（from_join 成员只数他看得到的）。
 func (q *Queries) ListAlbumsForUser(ctx context.Context, arg ListAlbumsForUserParams) ([]ListAlbumsForUserRow, error) {
 	rows, err := q.db.Query(ctx, listAlbumsForUser, arg.UserID, arg.Scope, arg.RowLimit)
 	if err != nil {
@@ -723,6 +879,51 @@ func (q *Queries) ListLinkedAssetIDs(ctx context.Context, arg ListLinkedAssetIDs
 	return items, nil
 }
 
+const listMemberKeyGaps = `-- name: ListMemberKeyGaps :many
+SELECT m.user_id,
+  g.epoch::int AS epoch,
+  a.key_epoch AS album_key_epoch
+FROM album_members m
+JOIN albums a ON a.id = m.album_id
+CROSS JOIN LATERAL generate_series(m.joined_epoch, GREATEST(m.joined_epoch, a.key_epoch)) AS g(epoch)
+WHERE m.album_id = $1
+  AND m.state = 'active'
+  AND NOT EXISTS (
+    SELECT 1 FROM album_key_envelopes e
+    WHERE e.album_id = m.album_id AND e.user_id = m.user_id AND e.epoch = g.epoch
+  )
+ORDER BY g.epoch, m.user_id
+`
+
+type ListMemberKeyGapsRow struct {
+	UserID        string
+	Epoch         int32
+	AlbumKeyEpoch int32
+}
+
+// 待补信封：把"成员需要的 epoch"与"已有信封"做差集（不落表，避免状态漂移）。
+// 每个 active 成员需要的区间是 [joined_epoch, max(joined_epoch, key_epoch)]：
+// from_join 成员接受后 joined_epoch = key_epoch+1，因此这里会生成一条"等下一代钥匙"的待办。
+func (q *Queries) ListMemberKeyGaps(ctx context.Context, albumID string) ([]ListMemberKeyGapsRow, error) {
+	rows, err := q.db.Query(ctx, listMemberKeyGaps, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListMemberKeyGapsRow{}
+	for rows.Next() {
+		var i ListMemberKeyGapsRow
+		if err := rows.Scan(&i.UserID, &i.Epoch, &i.AlbumKeyEpoch); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const removeAlbumItem = `-- name: RemoveAlbumItem :execrows
 UPDATE album_items
 SET state = 'removed', removed_at = now(), removed_by = $1,
@@ -746,6 +947,30 @@ func (q *Queries) RemoveAlbumItem(ctx context.Context, arg RemoveAlbumItemParams
 		arg.AlbumID,
 		arg.AssetIds,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeAlbumMembers = `-- name: RemoveAlbumMembers :execrows
+UPDATE album_members
+SET state = 'removed', left_at = now(), seq = seq + 1
+WHERE album_id = $1
+  AND user_id = ANY($2::char(16)[])
+  AND state IN ('active', 'invited')
+  AND role <> 'owner'
+`
+
+type RemoveAlbumMembersParams struct {
+	AlbumID string
+	UserIds []string
+}
+
+// 移出成员：**只能由 rekey 调用**（同一个原子请求里完成移出 + 换锁，§8.4.3）。
+// 待接受的邀请也走这里（它们从没有过信封，不推进 epoch）。
+func (q *Queries) RemoveAlbumMembers(ctx context.Context, arg RemoveAlbumMembersParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeAlbumMembers, arg.AlbumID, arg.UserIds)
 	if err != nil {
 		return 0, err
 	}
@@ -799,6 +1024,26 @@ func (q *Queries) SyncAlbumItemCount(ctx context.Context, id string) (int64, err
 	return result.RowsAffected(), nil
 }
 
+const syncAlbumMemberCount = `-- name: SyncAlbumMemberCount :execrows
+UPDATE albums
+SET member_count = (
+      SELECT count(*) FROM album_members m
+      WHERE m.album_id = $1 AND m.state = 'active'
+    ),
+    updated_at = now(),
+    seq = seq + 1
+WHERE id = $1
+`
+
+// 成员数只统计"已加入"的；待接受的数量由成员列表给出。
+func (q *Queries) SyncAlbumMemberCount(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, syncAlbumMemberCount, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const trashAlbum = `-- name: TrashAlbum :execrows
 UPDATE albums
 SET state = 'trashed',
@@ -816,6 +1061,28 @@ type TrashAlbumParams struct {
 
 func (q *Queries) TrashAlbum(ctx context.Context, arg TrashAlbumParams) (int64, error) {
 	result, err := q.db.Exec(ctx, trashAlbum, arg.RetentionDays, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateAlbumMemberRole = `-- name: UpdateAlbumMemberRole :execrows
+UPDATE album_members
+SET role = $1, seq = seq + 1
+WHERE album_id = $2 AND user_id = $3
+  AND state = 'active' AND role <> 'owner'
+`
+
+type UpdateAlbumMemberRoleParams struct {
+	Role    string
+	AlbumID string
+	UserID  string
+}
+
+// 改权限：只在 view ↔ upload 之间切换，**不换密钥**（两者都持 AK，§8.3）。
+func (q *Queries) UpdateAlbumMemberRole(ctx context.Context, arg UpdateAlbumMemberRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateAlbumMemberRole, arg.Role, arg.AlbumID, arg.UserID)
 	if err != nil {
 		return 0, err
 	}

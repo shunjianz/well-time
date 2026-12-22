@@ -57,7 +57,10 @@ class _AlbumsPageState extends State<AlbumsPage>
           indicatorColor: WtColors.ink,
           labelColor: WtColors.ink,
           unselectedLabelColor: WtColors.ink3,
-          labelStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          labelStyle: const TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+          ),
           unselectedLabelStyle: const TextStyle(fontSize: 13),
           tabs: const <Widget>[
             Tab(text: '我创建的'),
@@ -85,8 +88,111 @@ class _AlbumsPageState extends State<AlbumsPage>
           controller: _tabs,
           children: <Widget>[
             _buildList(_controller.created, owner: true),
-            _buildList(_controller.joined, owner: false),
+            _buildJoined(),
           ],
+        ),
+      ),
+    );
+  }
+
+  /// 「我加入的」：先列待接受的邀请，再列已加入的相册。
+  Widget _buildJoined() {
+    final invitations = _controller.invited;
+    if (invitations.isEmpty) {
+      return _buildList(_controller.joined, owner: false);
+    }
+    if (_controller.joined.isEmpty) {
+      return ListView(
+        padding: const EdgeInsets.fromLTRB(WtSpace.page, 12, WtSpace.page, 96),
+        children: <Widget>[
+          ...invitations.map(_invitationCard),
+          const SizedBox(height: 18),
+          const Text(
+            '接受之后，相册才会出现在这里；相册钥匙可能要等任意一位成员在线时补给你。',
+            style: TextStyle(fontSize: 12, color: WtColors.ink3, height: 1.7),
+          ),
+        ],
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(WtSpace.page, 12, WtSpace.page, 96),
+      children: <Widget>[
+        ...invitations.map(_invitationCard),
+        const SizedBox(height: 18),
+        ..._controller.joined.map(
+          (album) => Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _AlbumCard(
+              album: album,
+              name: _controller.nameOf(album),
+              onTap: () => _openAlbum(album),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 待接受的邀请：名字还解不开（没有 AK），只显示"一本共享相册"+ 接受按钮。
+  Widget _invitationCard(Album album) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: WtColors.card,
+        borderRadius: BorderRadius.circular(WtRadius.card),
+        border: Border.all(color: WtColors.line2),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 40,
+            height: 40,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: WtColors.sand,
+              borderRadius: BorderRadius.circular(WtRadius.tile),
+            ),
+            child: const Icon(
+              Icons.mail_outline,
+              size: 19,
+              color: WtColors.ink2,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                const Text(
+                  '有人邀请你加入一本共享相册',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '相册名是加密的，接受之后才看得到 · ${album.itemCount} 张',
+                  style: const TextStyle(fontSize: 11, color: WtColors.ink3),
+                ),
+              ],
+            ),
+          ),
+          TextButton(
+            onPressed: _controller.isBusy ? null : () => _acceptInvite(album),
+            style: TextButton.styleFrom(foregroundColor: WtColors.ink),
+            child: const Text('接受', style: TextStyle(fontSize: 12.5)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _acceptInvite(Album album) async {
+    final accepted = await _controller.acceptInvite(album.albumId);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          accepted == null ? (_controller.error ?? '接受失败，请稍后重试') : '已加入相册',
         ),
       ),
     );
@@ -94,7 +200,9 @@ class _AlbumsPageState extends State<AlbumsPage>
 
   Widget _buildList(List<Album> albums, {required bool owner}) {
     if (_controller.isLoading && albums.isEmpty) {
-      return const Center(child: CircularProgressIndicator(color: WtColors.ink));
+      return const Center(
+        child: CircularProgressIndicator(color: WtColors.ink),
+      );
     }
     if (_controller.error != null && albums.isEmpty) {
       return Center(
@@ -145,7 +253,11 @@ class _AlbumsPageState extends State<AlbumsPage>
             Text(
               owner ? '把同一段旅行的照片收进一个相册，删相册不会删照片。' : '收到邀请后，这里会列出别人分享给你的相册。',
               textAlign: TextAlign.center,
-              style: const TextStyle(fontSize: 12, color: WtColors.ink3, height: 1.7),
+              style: const TextStyle(
+                fontSize: 12,
+                color: WtColors.ink3,
+                height: 1.7,
+              ),
             ),
           ],
         ),
@@ -153,12 +265,7 @@ class _AlbumsPageState extends State<AlbumsPage>
     }
 
     return ListView.separated(
-      padding: const EdgeInsets.fromLTRB(
-        WtSpace.page,
-        12,
-        WtSpace.page,
-        96,
-      ),
+      padding: const EdgeInsets.fromLTRB(WtSpace.page, 12, WtSpace.page, 96),
       itemCount: albums.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (context, index) {
@@ -231,7 +338,11 @@ class _AlbumsPageState extends State<AlbumsPage>
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             ListTile(
-              leading: const Icon(Icons.delete_outline, size: 20, color: WtColors.clay),
+              leading: const Icon(
+                Icons.delete_outline,
+                size: 20,
+                color: WtColors.clay,
+              ),
               title: const Text(
                 '删除相册',
                 style: TextStyle(fontSize: 14, color: WtColors.clay),
@@ -332,7 +443,9 @@ class _AlbumCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(WtRadius.r2),
                 ),
                 child: Icon(
-                  name.isEmpty ? Icons.lock_outline : Icons.photo_album_outlined,
+                  name.isEmpty
+                      ? Icons.lock_outline
+                      : Icons.photo_album_outlined,
                   color: WtColors.ink3,
                   size: 22,
                 ),
@@ -356,7 +469,10 @@ class _AlbumCard extends StatelessWidget {
                     Text(
                       '${album.itemCount} 张 · ${album.memberCount} 位成员'
                       '${album.isTrashed ? ' · ${album.countdownLabel}' : ''}',
-                      style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: WtColors.ink3,
+                      ),
                     ),
                   ],
                 ),

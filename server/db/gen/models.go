@@ -66,6 +66,7 @@ type AlbumMembers struct {
 	JoinedAt    pgtype.Timestamptz
 	LeftAt      pgtype.Timestamptz
 	Seq         int64
+	InvitedAt   pgtype.Timestamptz
 }
 
 type AlbumPasswordEnvelopes struct {

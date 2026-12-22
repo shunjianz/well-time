@@ -144,7 +144,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	albumsSvc, err := albums.NewService(albums.Deps{Pool: pool, Queries: queries})
+	albumsSvc, err := albums.NewService(albums.Deps{Pool: pool, Queries: queries, PhoneKey: phoneKey})
 	if err != nil {
 		return err
 	}
