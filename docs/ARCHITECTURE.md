@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 版本 | v2.0（开发基线。v1.1 产品定位/应用锁/分享链接；v1.2 云图库与相册分离；v1.3 定名「娓娓时光」+ 本地清理；v1.4 微信/手机号登录 + 5 GiB；v1.5 slogan；v1.6 链接快照；v1.7 相册回归核心载体、取消全局时间线；v1.8 事件更名「故事」；v1.9 故事创建极简（单 `story_date`）；**v2.0 取消私密相册形态、配额不做预留、补齐故事 `key_epoch`、清理分批 1000/批、分享页永不下发原图、推送零明文**） |
+| 版本 | v2.1（开发基线。v1.1 产品定位/应用锁/分享链接；v1.2 云图库与相册分离；v1.3 定名「娓娓时光」+ 本地清理；v1.4 微信/手机号登录 + 5 GiB；v1.5 slogan；v1.6 链接快照；v1.7 相册回归核心载体、取消全局时间线；v1.8 事件更名「故事」；v1.9 故事创建极简（单 `story_date`）；v2.0 取消私密相册、配额不做预留；**v2.1 技术终审修订：`FK` 由 `dedupeTag` 派生、变体密钥独立 + 随机 header、哈希去回退、`storageKey` 服务端生成、加密/传输两阶段、`asset_resources` 多资源、秒传复用素材、`changes` 单一变更日志、分享页 CSP 白名单**） |
 | 日期 | 2026-12-22 |
 | 作者 | 架构师 |
 | 适用范围 | 从零到首个可上线版本，含后续演进预留 |
@@ -81,6 +81,20 @@
 | **分享页原图** | `allow_original` 开关（默认关） | **删除字段**，分享页永不下发 `original`（UI 已承诺"访客无法下载原图"；留一个恒为 false 的开关只会让后来者以为可以放开） | §8.12.3、ADR-42 |
 | **推送/短信载荷** | 未写死 | **零明文红线 R32**：只允许账号事件与计数（服务端无密钥，任何"内容型推送"都等于明文泄露） | §6.6、§12.3 R32 |
 
+**v2.1 技术终审修订（与 v2.0 的差异，一张表看完）**
+
+| 变更点 | v2.0 | v2.1 | 波及章节 |
+| --- | --- | --- | --- |
+| **`FK` 的来源** | `FK = HKDF(LK,"fk"‖BLAKE3(明文))`，且库侧不存信封 | **`FK = HKDF(LK,"fk"‖dedupeTag)`**：`dedupeTag` 服务端可见、随素材元数据返回，新设备不依赖本地明文哈希也能重算；`dedupeTag` 语义升为"素材稳定标识" | §5.4、§6.3.2、§7.2、ADR-44 |
+| **三档变体的密钥与 nonce** | 三档共用 `FK` + 确定性 nonce（"同明文→同密文"） | **`FK_variant = HKDF(FK,"variant"‖variant)` + 每对象随机 24 B header**；放弃确定性密文（对去重零收益，带头部一起进 `ciphertext_sha256`） | §5.4、§4.4、ADR-45、R35 |
+| **哈希算法** | BLAKE3，FFI 不可用时**回退 SHA-256** | **固定 BLAKE3-256、随包编译、运行期无回退**；`libraries.hash_alg`/`assets.hash_alg` 记 `blake3-256-1`；加载失败 → `HASH_ALG_UNSUPPORTED` 阻止上传 | §2.2、§6.3.1、§7.2、ADR-43、R34 |
+| **`storageKey` 归属** | 客户端在 `assets:batch` 里提交 | **服务端按 `(uid, assetId, role, variant)` 生成并绑定上传会话**，客户端不回传；分享链接创建时校验条目属于本册 | §7.3 #11/#35、§7.5、R33 |
+| **加密与后台上传** | "后台即锁 + 清内存密钥"与"后台上传 3000 张"并存 | **两阶段**：整理/加密只在前台或充电空闲窗口，密钥随锁释放；后台只续传**已加密**队列，其余项显示"等待解锁后继续" | §5.1.1、§8.13.3、R36 |
+| **资产文件模型** | 一个素材一个原图文件 | **`asset_resources`（photo / live_video / raw / adjustment / depth）+ `asset_files(role, variant)`**：Live Photo、RAW+JPEG、编辑版都能一字节不少地备份与还原 | §7.2、§5.1、附录 C |
+| **变更同步** | 各表各自 `seq`，共用"全局 seq"游标 | **单一 `changes` 日志 + 提交水位 `xid8 < pg_snapshot_xmin(...)`**；删除以 `op='delete'` 入同一日志（`tombstones` 并入） | §7.2、§7.3 #14、ADR-47 |
+| **秒传与本地索引** | `reused=true` 与 `UNIQUE(library_id,dedupe_tag)` 冲突；索引以 `asset_id` 为唯一键 | **秒传复用已有 `assetId`**、不新建行；删 `storage_objects.refcount`；本地索引 PK 改 `(asset_id, local_identifier)` | §5.4、§7.2、§8.15.3 |
+| **分享页可打开性** | 字面 `CSP: default-src 'self'`，fragment 丢失即白屏 | **显式白名单**（`wasm-unsafe-eval`/`blob:`/`connect-src api.well-time.com`/`worker-src`）+ 同源 CORS + **"粘贴密钥"兜底** | §8.12.8、ADR-46 |
+
 ---
 
 ## 1. 仓库现状与本方案的前提
@@ -157,7 +171,7 @@
 - 状态管理：Riverpod（编译期安全的依赖注入，禁止全局单例散落）
 - 本地库：Drift（SQLite，类型安全 + 可迁移），单写队列
 - 密码学：`flutter_sodium`（libsodium）—— XChaCha20-Poly1305 secretstream、Argon2id、HKDF
-- 哈希：BLAKE3（FFI），不可用时回退 SHA-256
+- 哈希：**BLAKE3-256（随包编译，运行期无回退）**；算法标识落 `libraries.hash_alg` / `assets.hash_alg`，选定后永不切换（v2.1，ADR-43）
 - 原生通道：iOS `PhotoKit` + `URLSession(background)` + `CryptoKit` 兜底；Android `MediaStore` + `WorkManager` + `ForegroundService`
 
 ### 2.3 服务端技术选型
@@ -349,10 +363,12 @@
 
 | 变体 Variant | 生成方 | 规格（MVP 建议） | 典型密文大小 | 用途 |
 | --- | --- | --- | --- | --- |
-| `thumb` | 客户端 | 长边 320px，WebP/AVIF q≈70 | 10–20 KB | 时间轴网格（滚动主用） |
-| `preview` | 客户端 | 长边 1600px，WebP q≈80 | 120–350 KB | 点开大图先显示、快速滑动 |
+| `thumb` | 客户端 | 长边 320px，**WebP q≈70**（iOS 编码失败回退 JPEG；**MVP 不用 AVIF**） | 10–20 KB | 时间轴网格（滚动主用） |
+| `preview` | 客户端 | 长边 1600px，**JPEG q≈80**（双端可编码、所有浏览器可渲染） | 120–350 KB | 点开大图先显示、快速滑动 |
 | `original` | — | 原始字节，不做任何转码 | 原大小 | 下载/导出/原图查看 |
-| `video_poster` | 客户端 | 视频首帧 1600px | 100–300 KB | 视频封面（MVP 视频只此一档） |
+| `video_poster` | 客户端 | 视频首帧 1600px，JPEG q≈80 | 100–300 KB | 视频封面（MVP 视频只此一档） |
+
+**规格固定说明（v2.1，P1-20）**：iOS 的 ImageIO 对 WebP **编码**不保证、AVIF 编码更不可依赖，因此 `preview` 统一用 JPEG（体积比 WebP 大约 20–30%，换来确定性）；实际格式写入 `asset_resources.content_type`，分享页按它设置 `Blob` 类型，不靠嗅探。规格一旦上线不再调整，否则老素材的新旧预览会显示不一致。
 
 **代价与取舍（如实记录）**：
 
@@ -421,6 +437,25 @@
 
 **素材搬家不在 MVP**：把素材从一个库挪到另一个库需要重加密全部对象并重建去重标签，成本 O(字节)，且会打破"配额归属上传者"的结算规则，留到 Phase 2 只做"引用迁移"（换个相册）而不做"所有权迁移"（§10.2）。
 
+#### 5.1.1 加密与传输的两阶段语义（v2.1，P0-5）
+
+应用锁要求"一旦进后台就清内存密钥"，而备份又必须在后台继续跑，两者只能用**两阶段**化解：
+
+| 阶段 | 在哪里跑 | 做什么 | 密钥状态 |
+| --- | --- | --- | --- |
+| **整理（加密）** | **仅前台**，或充电 + 空闲 + App 处于前台时 | 扫描、生成派生图、逐变体加密到**加密队列目录**（受 `NSFileProtectionComplete` / Android 应用私有目录保护）、算 `dedupeTag` | 需要 `LK`；锁屏/切后台即停，队列保留已完成的密文 |
+| **传输** | 后台可继续（iOS `URLSession(background)` / Android 前台服务或 WorkManager） | 只对**已加密文件**做 PUT/分片续传 | **不需要任何密钥** |
+
+规则写死：
+
+1. **不在后台做加密**：进入后台即停"整理"，只续传已加密队列；上传中心把未加密项显示为"等待解锁后继续"，**不显示"上传中"**（避免用户以为在传）。
+2. 队列深度默认 500 项，超出后靠前台会话继续；队列内的密文文件在上传成功后立即删除。
+3. 应用锁锁定动作仍然清 `MK`/`UK`/`AK`/`FK`/`LK`（`sodium_memzero`），**不保留任何"上传专用密钥常驻"**；因此文案不能说"关掉 App 也会一直整理"。
+4. 首次备份引导语：**"插电 + 连 Wi‑Fi + 保持前台"**；未达成时提示"已加密的会继续传完，剩下的等下次打开"。
+5. `LK` 常驻服务进程（原 P0-5 方案 B）留到 Phase 2，且届时必须在隐私说明里显式披露。
+
+**验收**：锁定状态下断网再恢复 → 已加密队列继续上传；未加密素材显示"等待解锁后继续"；应用锁锁定后从 Flutter/Dart 堆内存中读不到 `LK`。
+
 ### 5.2 断点续传
 
 | 层 | 机制 |
@@ -457,18 +492,22 @@
 **本方案（云图库域隔离）**：
 
 ```
-k_dedupe   = HKDF(LK, "dedupe")                       // 每个云图库（= 每个用户）一把
-dedupeTag  = HMAC-SHA256(k_dedupe, BLAKE3(明文))
-FK         = HKDF(LK, "fk" || BLAKE3(明文))           // 确定性文件密钥（同库内稳定）
-nonce      = HKDF(LK, "nonce" || BLAKE3(明文))        // 确定性 nonce
+k_dedupe   = HKDF(LK, "dedupe")                        // 每个云图库（= 每个用户）一把
+dedupeTag  = HMAC-SHA256(k_dedupe, BLAKE3-256(明文))   // **素材稳定标识**（不只是去重字段）
+FK         = HKDF(LK, "fk" || dedupeTag)               // 每素材一把；只依赖 LK 与稳定标识 → 新设备可重算
+FK_variant = HKDF(FK, "variant" || variant)            // thumb / preview / original / video_poster / live_video 各自一把
+header     = random(24B)                               // 由 libsodium 生成，**随密文存**，不做确定性派生
 ```
 
 - **去重域 = 云图库**：素材的归属域就是云图库，去重域必须跟着归属域走。同一用户的两个相册引用同一张图时，秒传天然成立（本来就是同一条素材）。
 - **跨用户不可比**：`LK` 每用户独立 → tag 不同 → 服务端无法判断"两个人的库里有没有同一张图"。这是本方案隐私性质的关键一条，且它现在**不再依赖任何相册状态**。
 - **不再有 epoch 域**：相册的 `AK` 轮换、成员加入移出、密码修改**都不影响秒传**（旧模型里 rekey 会让 tag 全变、丢掉秒传收益，这个代价现在没有了）。代价是：`LK` 轮换（改主口令或重建密钥体系）后需要重建 tag，记为 `rebuild_tags` 一次性任务（Phase 2，MVP 只做"不轮换 LK"的承诺，见 §6.3.4）。
 - **同库内秒传**：同一用户多设备重复备份、或"备份过的图又被系统重复导出"→ 命中 `(library_id, dedupe_tag)` → 不上传字节，只补一条引用/元数据。
-- **明文哈希不出设备**：服务端只见 HMAC 后的 tag。
-- **确定性加密的安全边界**：让"同明文 → 同密钥 → 同 nonce → 同密文"。nonce 复用只发生在"同一密钥 + 同一明文"，密文完全相同，不构成 AEAD 的 nonce 复用漏洞；影像文件熵高，也不存在低熵明文可枚举的问题。
+- **明文哈希不出设备**：服务端只见 HMAC 后的 tag；`dedupeTag` 作为密钥输入后，其语义升级为"素材稳定标识"，接口返回它时按本库鉴权（不是公开字段）。
+- **确定性密钥 + 随机 header（v2.1 修正，原"确定性 nonce"作废）**：密钥确定性（`FK_variant` 可重算），但每个对象、每次加密的 24 B header 由 libsodium **随机生成并随密文存储**。不追求"同明文同密文"：跨用户去重靠 `dedupeTag`、同库秒传靠唯一键，**都不需要密文相同**；用哈希当 nonce 会在多档变体之间造成 nonce 复用（AEAD 红线，R5 同级）。
+- **三档变体各自独立密钥**：`FK_variant` 由 `FK` 按变体名派生，`thumb`/`preview`/`original` 互不可推导；容器格式写死为 `[magic(4) | version(1) | header(24) | chunk_size(4) | chunks…]`，`ciphertext_sha256` 覆盖整个容器（含 header），服务端校验才有意义。
+- **新设备可重算**（v2.1 修正 P0-1）：`FK` 只依赖 `LK` 与 `dedupeTag`，而 `dedupeTag` 是服务端元数据。换机/重装/本地清理后，拿到 `LK` 即可对任意素材重算 `FK` 并解密——**不需要本地明文哈希，也不需要每素材存 `FK` 信封**。
+- **秒传即复用素材**（v2.1）：`uploads:batch` 命中 `(library_id, dedupe_tag)` 时返回 `{"reused":true,"assetId":"<已有素材>"}`，客户端把本地记录合并到该 `assetId` 并**不再调用 `assets:batch` 新建行**；`assets` 保持 `UNIQUE(library_id,dedupe_tag)`，`storage_objects.refcount` 随之删除（每个对象只属一个素材，v2.1）。
 - **多相册引用同一素材**：库里只有一份对象，`album_items` 里有多条引用；引用各自携带自己的 `wrapped_fk`（用各自的 `AK_epoch` 包同一个 `FK`）。**这是引用模型的直接红利**：同一张图可以同时出现在"2026 春节"和"给妈妈看"两个相册里，不占双份空间。
 - **限制**：`LK` 是全库唯一的去重域，因此**换主密钥 = 重建全库 tag**；这条写进 §10.2 的 Phase 2 待办，不假装它免费。
 
@@ -514,7 +553,7 @@ nonce      = HKDF(LK, "nonce" || BLAKE3(明文))        // 确定性 nonce
 | T16 | **手机已解锁时被别人拿到** | 借手机、被家人/同事翻看、丢失后被解锁 | 应用锁：独立 PIN（≥6 位，Argon2id 派生 `KEK_local`）+ 生物识别二选一；后台即锁（可配 0/15s/1min/5min）；一切后台立即上遮罩；锁定即清内存密钥与解码缓冲（§8.13） | 有人知道 PIN、或被强制要求解锁（“把手给我”），架构无解；只能提供"紧急锁定/隐藏私密相册入口" |
 | T17 | **截屏、录屏、任务切换器截取** | 系统截图、控制中心录屏、切换器缩略图 | Android：`FLAG_SECURE` 直接禁止截屏与录屏；iOS：无法阻止截屏 → **检测并提示**，录屏（`UIScreen.isCaptured`）时对内容层遮罩；`willResignActive`/`onPause` 先上遮罩再失活 | iOS 上"截到的图"收不回；外部相机拍屏更无法防（如实写在隐私说明里） |
 | T18 | **分享链接被转发给非预期的人** | 链接进群、被截图转发、被二次粘贴 | 默认 7 天有效期（上限 30 天，不提供永久）；随时撤销（删 `wrapped_fk` 即不可解）；可选链接访问密码；`allow_original` 默认关闭；owner 可见访问次数与最近访问时间 | **无法识别是谁**、无法按人撤销、已经下载的内容收不回；链接一旦外泄等同对该批照片公开 |
-| T19 | **链接访问密码被猜测/与链接一起外泄** | 弱密码、链接和密码发在同一个群里 | 密码 → Argon2id(m=64 MiB,t=3) → `KEK_link` 包裹 `CK`（`wrapped_ck_by_pwd` 存服务端，但服务端仍拿不到 `CK`）；强度下限与相册密码同级；领取包裹按 `linkId` + IP 限流 | 拿到链接即可离线爆破密码（无服务端 oracle 可依赖）；**链接 + 密码同时泄露 = 完全公开**，产品文案必须直说 |
+| T19 | **链接访问密码被猜测/与链接一起外泄** | 弱密码、链接和密码发在同一个群里 | 密码 → Argon2id(m=32 MiB,t=3) → `KEK_link` 包裹 `CK`（`wrapped_ck_by_pwd` 存服务端，但服务端仍拿不到 `CK`）；强度下限与相册密码同级；领取包裹按 `linkId` + IP 限流 | 拿到链接即可离线爆破密码（无服务端 oracle 可依赖）；**链接 + 密码同时泄露 = 完全公开**，产品文案必须直说 |
 | T20 | **分享页被第三方脚本/浏览器扩展读取 `CK`** | 页面引入统计 SDK、被注入、恶意扩展 | 分享页**零第三方脚本**（自托管静态资源 + 严格 CSP `script-src 'self'`）；`CK` 只存在于内存变量，不写 `localStorage`/Cookie/二次跳转 URL；`Cache-Control: no-store`、`Referrer-Policy: no-referrer`、`X-Robots-Tag: noindex` | 浏览器扩展、恶意输入法、被改装的系统浏览器无法防御（分享页本身是"零安装"的代价） |
 | T21 | **匿名链接被爬虫/脚本批量抓取** | 链接被贴上公开论坛后被扫 | 匿名访问按 `IP + linkId` 令牌桶（单 IP 60 次/小时，单链接 1000 次/天）；只下发密文与 **≤5 分钟**签名 URL；超限 `SHARE_LINK_THROTTLED`；`share_link_hits` 只存 IP 哈希并保留 7 天 | 分布式 IP 池可绕过单 IP 限流；单链接日上限是硬顶，但会误伤"群里很多人同时点"的正常场景（需产品接受） |
 | T22 | **一张素材被多个相册引用时的误解与波及** | 用户以为"删掉相册里的这张照片"只影响当前相册，实际删的是库里的素材 | 相册内的删除动作默认是"移出本相册"；要删素材必须走云图库入口并二次确认；UI 明确展示"这张照片还在 N 个相册里"；恢复素材时同事务恢复被连带移除的引用（§8.10） | 用户坚持在库入口删除时，多个相册同时失去这张图；已导出到本机/他人设备的副本收不回 |
@@ -572,13 +611,13 @@ nonce      = HKDF(LK, "nonce" || BLAKE3(明文))        // 确定性 nonce
 | 独立口令派生（可选，第二份 `MK` 封装） | Argon2id | m=128 MiB, t=4, p=1 | 用户自设、不上传、服务端不校验；与恢复码互为备份（§6.3.3） |
 | 口令派生（相册密码） | Argon2id | m=128 MiB, t=4, p=1 | 每相册独立 salt；**一次派生可解开该相册全部 epoch 的信封** |
 | 口令派生（应用锁 PIN） | Argon2id | m=64 MiB, t=3, p=1 | 每设备独立 salt（存 Secure Enclave/Keystore 保护的偏好区）；只在本机算，服务端零记录（§8.13） |
-| 口令派生（链接访问密码） | Argon2id | m=64 MiB, t=3, p=1 | salt 随 fragment 下发；只用来包裹 `CK`，服务端不参与校验（§8.12.4） |
+| 口令派生（链接访问密码） | Argon2id | m=32 MiB, t=3, p=1 | 浏览器内执行，默认降档；salt 与参数随链接下发（`pwd_kdf`），解密按记录参数；只用来包裹 `CK`，服务端不参与校验（§8.12.4） |
 | 本地数据密钥 LDK | 32B CSPRNG 随机 | 每设备一把 | 由 `KEK_local`（PIN）或生物保护项包裹，存放于 Keychain/Keystore；派生 `LSK` 加密本地库与缓存（§8.13.2） |
 | 链接内容密钥 CK | 32B CSPRNG 随机 | 每条链接一把 | **只存在于 URL fragment 与浏览器内存**；服务端只存 `AEAD(CK, FK)` 的密文（§8.12.1） |
 | 云图库密钥 LK | 32B CSPRNG 随机 | 每用户一把，不轮换（MVP） | 库的唯一根密钥：派生 `FK`/去重标签/nonce；由 `MK` 包裹 |
 | 相册密钥 AK | 32B CSPRNG 随机 | 按 epoch 轮换 | 包裹引用信封 `wrapped_fk`、加密相册名，并被密码 `KEK_pw` 包裹（可选）；**不参与内容加密** |
 | 密钥派生 | HKDF-SHA256 | 每次带不同 `info` 标签 | 所有子密钥来源唯一 |
-| 内容指纹 | BLAKE3（回退 SHA-256） | 256 bit | 只在本机使用，不上传原值 |
+| 内容指纹 | **BLAKE3-256（固定，不回退；版本化 `hash_alg`）** | 256 bit | 只在本机使用，不上传原值；**它参与 `FK`/`dedupeTag` 派生，换算法即换钥匙**（R34） |
 | 去重标签 | HMAC-SHA256 | key = `k_dedupe`（`HKDF(LK,"dedupe")`，云图库域） | 跨用户不可比；与相册/epoch 无关 |
 | 身份密钥对 | X25519（UK） | — | 用于接收相册密钥信封，不做签名 |
 | 传输 | TLS 1.3 + 证书 Pinning（叶子或中间 CA） | — | 拒绝降级到 1.2 |
@@ -628,7 +667,7 @@ nonce      = HKDF(LK, "nonce" || BLAKE3(明文))        // 确定性 nonce
 - `AK` 是相册层根密钥：**成员走 `UK`，密码访客走 `KEK_pw_album`，两条路径互不依赖**（一条断不影响另一条）。
 - **关键不变式一：相册密码永远不是数据的唯一钥匙。** owner 必然持有一份 `UK` 信封，所以忘记相册密码只会失去"那条密码路径"，不会丢数据（§8.5.2）。
 - **关键不变式二：相册密码也保护不了云图库，库也不该有密码。** 云图库是每用户唯一的私有域，它的门是应用锁（§8.13）；给库加"访问密码"只会制造"密码即全部数据的唯一钥匙"这种最坏结构，明确不做。
-- **应用锁的密钥链与上面两条链完全独立**：`PIN / 生物识别 → KEK_local → LDK（每设备一把）→ LSK（派生） → 加密本地 SQLite 与缩略图缓存`。服务端不存储、也不参与任何一环，所以"忘记 PIN"没有客服重置这条路，只能"重装 + 重新登录"（§8.13.6）。
+- **应用锁的密钥链与上面两条链完全独立**：`PIN / 生物识别 → KEK_local → LDK（每设备一把）→ LSK（派生） → 加密本地 SQLite 与缩略图缓存`。服务端不存储、也不参与任何一环，所以"忘记 PIN"没有客服找回这条路，只有"重装 + 重新登录"或"系统密码重置应用锁（清本地缓存）"两条路（§8.13.5）。
 - **链接分享是外挂的第四把钥匙**：`CK（32B，仅存在 URL fragment）→ 包裹 FK`，与 `AK`/`UK` 无关。所有者**不需要把 `AK` 交给任何人**，就能让持链接者只读一条快照；撤销只需删除 `wrapped_fk`（§8.12）。
 - 服务端**不存任何认证口令的原文或可重放材料**：登录只认微信授权码与短信验证码（一次性、短时效），见 §6.5。
 
@@ -831,7 +870,7 @@ nonce      = HKDF(LK, "nonce" || BLAKE3(明文))        // 确定性 nonce
 | 删除权 | 及时删除 | §6.8；素材回收站 60 天、相册回收站 30 天，到期后自动硬删；承诺注销后 30 天内完成（含备份自然过期）。**"删除权"的起点是用户确认删除的那一刻**，回收站是产品给的缓冲，不是平台留存 |
 | 密码相册的"准公开"告知 | 设置密码属高风险动作，需**单独确认** | 弹窗明确："任何拿到这个密码的人都能只读查看本相册全部内容；我们无法知道是谁、也无法只收回其中一个人"（§8.5.4） |
 | 分享链接的告知义务 | 生成链接即"向不特定人披露"，需**单独确认 + 可撤回** | 弹窗明确："**任何拿到这个链接的人都能查看**，链接可以被转发，我们无法知道是谁、也无法只收回某一个人；链接默认 7 天后失效"；同时告知"链接页不展示拍摄地点等照片信息"（§8.12.6） |
-| 应用锁的告知边界 | 避免用户误以为"应用锁 = 数据保险箱" | 设置应用锁时说明："PIN 只存在这台手机上，忘记后无法找回，只能用账号重新登录并重设；iOS 无法阻止系统截屏，我们只能提示"（§8.13.6） |
+| 应用锁的告知边界 | 避免用户误以为"应用锁 = 数据保险箱" | 设置应用锁时说明："PIN 只存在这台手机上，忘记后可用手机系统密码重置应用锁（会清除本地缓存），随后重新登录并用恢复码解锁云端照片；iOS 无法阻止系统截屏，我们只能提示"（§8.13.5） |
 | 未成年人 | 需监护人同意 | 注册页年龄声明；不主动收集年龄（最小化） |
 | 等保 | 三级目标 | 网络分区、审计 180 天、堡垒机、漏洞管理、应急预案 |
 | 密码合规 | 商用密码应用安全性评估（如适用） | `alg` 套件预留（§6.3.1），必要时切换 SM 系列 |
@@ -1052,7 +1091,9 @@ CREATE TABLE assets (
   width               int,
   height              int,
   duration_ms         int,
-  dedupe_tag          bytea NOT NULL,                  -- HMAC(k_dedupe, BLAKE3(明文))，云图库域
+  dedupe_tag          bytea NOT NULL,                  -- HMAC(k_dedupe,BLAKE3-256(明文))；**素材稳定标识**，也是 FK 派生输入
+  hash_alg            text NOT NULL DEFAULT 'blake3-256-1', -- 哈希算法版本；选后永不切换（R34）
+  taken_tz_offset     int,                             -- EXIF 时区偏移（分钟）；按天分组用本地拍摄日，跨时区不重排
   ciphertext_size     bigint NOT NULL,                 -- 三档变体合计
   verify_state        text NOT NULL DEFAULT 'pending', -- pending | verified | mismatch（本地清理的准入门槛，§8.15.3）
   verified_at         timestamptz,                     -- 服务端全部校验通过的时间；恢复/重建变体会重置
@@ -1071,16 +1112,34 @@ CREATE INDEX ON assets (library_id, seq);                             -- 增量�
 CREATE INDEX ON assets (library_id, verify_state) WHERE verify_state <> 'verified'; -- 补校验扫描
 CREATE INDEX ON assets (purge_after) WHERE state = 'trashed';         -- 到期清理扫描
 
--- 变体（一个素材 1~4 个变体，各自独立加密对象）
--- 注意：库侧不存任何 FK 信封——FK 由 LK 确定性派生，本人永远能算出来
+-- 原始资源（v2.1，P0-6）：一个素材可含多个**原始资源**（Live Photo = photo+live_video；RAW+JPEG；编辑版 adjustment）
+CREATE TABLE asset_resources (
+  asset_id            char(16) NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+  role                text NOT NULL,                   -- photo | live_video | raw | adjustment | depth | other
+  storage_key         text NOT NULL,                   -- 由服务端生成，客户端不可提交（R33）
+  content_type        text NOT NULL,                   -- image/heic | image/dng | video/quicktime | application/octet-stream …
+  plaintext_size      bigint NOT NULL,
+  ciphertext_size     bigint NOT NULL,
+  ciphertext_sha256   bytea NOT NULL,
+  header              bytea NOT NULL,                  -- 24B secretstream header（随密文存）
+  chunk_size          int   NOT NULL,
+  is_required         boolean NOT NULL DEFAULT true,   -- verify_state=verified 要求全部必需资源齐全
+  PRIMARY KEY (asset_id, role)
+);
+
+-- 派生变体（thumb/preview 等，按资源派生；各自独立加密对象）
+-- 注意：库侧**不存** FK 信封——FK 由 (LK, dedupeTag) 派生，换机可重算（§5.4、ADR-44）
 CREATE TABLE asset_files (
   asset_id            char(16) NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
-  variant             text NOT NULL,                   -- thumb | preview | original | video_poster
-  storage_key         text NOT NULL,                   -- 对象 key
+  resource_role       text NOT NULL,                   -- 对应 asset_resources.role（thumb/preview 跟随 photo 或 live_video）
+  variant             text NOT NULL,                   -- thumb | preview | video_poster
+  storage_key         text NOT NULL,                   -- 对象 key（服务端生成，客户端不可提交）
   ciphertext_size     bigint NOT NULL,
-  ciphertext_sha256   bytea NOT NULL,                  -- 密文校验（服务端可验证）
+  ciphertext_sha256   bytea NOT NULL,                  -- 覆盖整个容器（含 header），服务端可验证
+  header              bytea NOT NULL,                  -- 24B 随机 header
+  chunk_size          int   NOT NULL,
   alg                 text NOT NULL DEFAULT 'xchacha20p1305-1',  -- 算法套件标识
-  PRIMARY KEY (asset_id, variant)
+  PRIMARY KEY (asset_id, resource_role, variant)
 );
 
 -- 相册条目：**引用**，不是归属。一条 = "某相册引用了某素材"
@@ -1132,7 +1191,7 @@ CREATE TABLE share_links (
   created_by          char(16) NOT NULL REFERENCES users(id),
   ck_wrapped_by_pwd   bytea,                           -- 仅当设了链接访问密码：CK 被 KEK_link 包裹
   pwd_salt            bytea,                           -- 随 fragment 下发；不入日志
-  pwd_kdf             jsonb,                           -- {alg:'argon2id', m:65536, t:3, p:1}
+  pwd_kdf             jsonb,                           -- {alg:'argon2id', m:32768, t:3, p:1}；**解密按本字段参数执行**（浏览器默认 32 MiB，v2.1）
   state               text  NOT NULL DEFAULT 'active', -- active | revoked | expired
   snapshot_item_count int   NOT NULL,                  -- 创建时的条目数（**冻结，永不随之更新**）
   snapshot_bytes      bigint NOT NULL,                 -- 创建时的密文总量（用于"这条链接包含多少"）
@@ -1179,7 +1238,9 @@ CREATE TABLE upload_sessions (
   id                  char(16) PRIMARY KEY,            -- 上传会话 ID（客户端或服务端生成，同样 16 字符）
   user_id             char(16) NOT NULL,
   asset_id            char(16) NOT NULL,
+  resource_role       text NOT NULL DEFAULT 'photo',   -- 与 asset_resources.role 对齐
   variant             text NOT NULL,
+  storage_key         text NOT NULL,                   -- **服务端生成并绑定本会话**；客户端不回传（R33）
   s3_upload_id        text,                            -- multipart 时为 S3 uploadId；单 PUT 为 NULL
   mode                text NOT NULL,                   -- single | multipart
   chunk_size          int,
@@ -1190,12 +1251,12 @@ CREATE TABLE upload_sessions (
   created_at          timestamptz NOT NULL DEFAULT now()
 );
 
--- 物理对象（库内去重后，一个对象可被同库多个素材行引用；相册引用不增加 refcount）
+-- 物理对象清单（v2.1：删除 refcount——秒传复用同一 assetId，一个对象只属一个素材，不再有多引用计数）
+-- 物理删除只允许 library_id 与调用者一致的路径（R33）
 CREATE TABLE storage_objects (
-  storage_key         text PRIMARY KEY,
+  storage_key         text PRIMARY KEY,                -- 服务端按 (uid, assetId, role, variant) 计算，客户端不可提交
   library_id          char(16) NOT NULL,
   ciphertext_size     bigint NOT NULL,
-  refcount            int NOT NULL DEFAULT 0,          -- 归零即物理删除
   created_at          timestamptz NOT NULL DEFAULT now()
 );
 
@@ -1210,6 +1271,24 @@ CREATE TABLE tombstones (
   PRIMARY KEY (scope, scope_id, entity, entity_id)
 );
 CREATE INDEX ON tombstones (scope, scope_id, seq);
+
+-- 单一变更日志（v2.1，P0-8）：所有写路径在同一事务内插入；客户端只按这一张表推游标
+CREATE TABLE changes (
+  seq                 bigserial PRIMARY KEY,           -- 只做"日志序号"，**不保证提交顺序**
+  scope               text NOT NULL,                   -- library | album | account
+  scope_id            char(16) NOT NULL,
+  entity              text NOT NULL,                   -- asset | album_item | story | album | member | share_link | library
+  entity_id           char(16) NOT NULL,
+  op                  text NOT NULL,                   -- upsert | delete
+  payload             jsonb,                           -- 最小字段（状态、epoch、计数），**永不含内容**
+  xmin                xid8 NOT NULL DEFAULT pg_current_xact_id(),  -- 提交水位用
+  created_at          timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON changes (scope, scope_id, seq);
+-- 读法：只返回 xid8 < pg_snapshot_xmin(pg_current_snapshot()) 的行，避免"未提交的小 seq 被跳过"
+
+-- 每个相册恰有一个 owner（v2.1，P1-11）
+CREATE UNIQUE INDEX ON album_members (album_id) WHERE role = 'owner' AND state = 'active';
 
 -- 审计（append-only；不含内容）
 CREATE TABLE audit_log (
@@ -1270,14 +1349,14 @@ s3://wt-audit/...            # WORM，仅审计，无内容
 | 8 | `POST /uploads:batch` | 批量申请上传目标（含秒传判定；**只需素材与变体信息，不再携带 `albumId`/`keyEpoch`**） |
 | 9 | `POST /uploads/{id}/complete` | 完成分片上传并校验 |
 | 10 | `DELETE /uploads/{id}` | 中止 |
-| 11 | `POST /assets:batch` | 批量提交素材到**自己的云图库**（携带 `source`/`deviceId`；校验 `library_id` 归属） |
+| 11 | `POST /assets:batch` | 批量提交素材到**自己的云图库**（携带 `source`/`deviceId`）；**不接收 `storageKey`**——服务端按 `(uid, assetId, role, variant)` 计算并只接受本会话产出的 key（三方校验：key 前缀 uid、`storage_objects.library_id`、`upload_sessions` 已 `completed`），任一不满足 → `STORAGE_KEY_FORBIDDEN`(403)；同 `dedupeTag` 已存在 → 返回已有 `assetId`，不新建（v2.1，R33） |
 | 12 | `GET /assets/{id}` | 单个资产详情 + 变体下载 URL + `verifyState`/`verifiedAt`/`isFavorite` |
 | 13 | `POST /assets:batch-urls` | 批量取缩略图/预览 URL（≤50） |
-| 14 | `GET /sync/changes?since=&limit=` | 增量同步（含墓碑） |
+| 14 | `GET /sync/changes?since=&limit=` | 增量同步：**只读 `changes` 单表**（v2.1，P0-8），只返回已提交水位（`xid8 < pg_snapshot_xmin`）内的行；`tombstones` 不再单独维护（并入 `op='delete'`）；并发写不漏事件 |
 | 15 | `POST /library/assets:trash` / `:restore` / `:purge` | 素材删除三级操作（**只发生在云图库**；trash 需 `confirmAssetCount` 二次确认，回收站 60 天） |
 | 16 | `GET /library/usage` | 库用量与配额（`usedBytes`、`quotaBytes`（默认 5 GiB）、`quotaPlan`、回收站占用、按来源/设备分布、`overQuota` 布尔） |
 | 17 | `POST /account/export` | 申请导出（异步任务） |
-| 18 | `POST /account/delete` | 注销（需口令 proof） |
+| 18 | `POST /account/delete` | 注销（**短信/微信二次验证 + 确认串**，不要求口令——本产品无口令登录，v2.1） |
 | 19 | `POST /albums` | 创建相册（含 owner 的 `AK_1` 信封、加密相册名、可选密码信封；**不包裹任何 `FK`——相册不再持有素材**） |
 | 20 | `GET /albums` / `GET /albums/{id}` | 我的相册列表 / 详情（成员、权限、epoch、访问模式） |
 | 21 | `PATCH /albums/{id}` | 改名（随附新 `name_ct`）或改历史策略（走 rekey）；**不再接受 `privacy_level`**——v2.0 已删除该维度，传入即 `PRECONDITION_FAILED` |
@@ -1291,11 +1370,11 @@ s3://wt-audit/...            # WORM，仅审计，无内容
 | 28 | `GET /albums/{id}/key-requests` | 待补信封的待办（供任一在线成员代劳） |
 | 29 | `POST /albums/{id}/password` | 设置/修改密码：随附全 epoch 密码信封 + 推进 epoch（§8.5.2） |
 | 30 | `DELETE /albums/{id}/password` | 关闭密码访问（只断未来；已解锁者仍持有旧 `AK`） |
-| 31 | `POST /albums/{id}/password:unlock` | 领取全部 epoch 的密码信封（限流 + 审计） |
+| 31 | `POST /albums/{id}/password:unlock` | 领取全部 epoch 的密码信封（限流 + 审计），**返回一次性 `grantToken`（TTL 30 min，绑 `userId+albumId`）** |
 | 32 | `DELETE /albums/{id}` | 删除相册（回收站 30 天；**只删相册、成员、信封与引用，素材一张不删**，链接同事务作废） |
-| 33 | `GET /albums/{id}/items` | 相册内**引用**列表（服务端按成员身份 + `album_items.key_epoch` 过滤，返回 `wrappedFk`） |
+| 33 | `GET /albums/{id}/items` | 相册内**引用**列表（服务端按成员身份 + `album_items.key_epoch` 过滤，返回 `wrappedFk`）；**开启密码的相册要求 `X-Album-Grant`，缺失即 `ALBUM_PASSWORD_REQUIRED`** |
 | 34 | `POST /reports` | 举报相册/资产（冻结或整册删除，不提供内容取证） |
-| 35 | `POST /albums/{id}/share-links` | 创建分享链接：随附 `linkId` + **冻结的快照条目**（`assetId`/`variant`/`wrappedFk`，只写一次）+ 有效期/可选链接密码包裹（**不再有 `allowOriginal`**，见 ADR-42）；快照只写一次（§8.12.2） |
+| 35 | `POST /albums/{id}/share-links` | 创建分享链接：随附 `linkId` + **冻结的快照条目**（`assetId`/`variant`/`wrappedFk`，只写一次）+ 有效期/可选链接密码包裹（**不再有 `allowOriginal`**，见 ADR-42）；快照只写一次（§8.12.2）；**必须校验每个 `assetId` 属于该相册 `album_items(state='active')`**，否则 `SHARE_ITEM_NOT_IN_ALBUM`(403)（v2.1，P0-4） |
 | 36 | `GET /albums/{id}/share-links` | 我的链接列表（状态、过期时间、打开次数、最近打开时间；**不返回访客身份，因为没有**） |
 | 37 | `DELETE /share-links/{linkId}` | 撤销链接（幂等；先删 `wrapped_fk` 再删行，撤销后一切取件 404） |
 | 38 | `GET /s/{linkId}` | **匿名**：链接元信息（状态、过期时间、**`snapshotItemCount`（创建时冻结的条目数）**、`needsPassword`、`pwdSalt`/`pwdKdf`、`createdAt`）；不返回任何 `assetId` 明文列表 |
@@ -1469,12 +1548,13 @@ POST /v1/albums/M2KXQ7T3ZP8VA9H4/password:unlock
       { "epoch": 3, "wrappedAk": "base64…" },
       { "epoch": 4, "wrappedAk": "base64…" }
     ],
+    "grantToken": "opaque-random-32B",
     "grantTtlSeconds": 1800
   }
 }
 ```
 
-> 客户端用口令 + `pwdSalt` 算 `KEK_pw`，逐个 AEAD 解封 `AK_e`。**密码错了会解封失败，服务端无从知晓**——它只按限流发放信封。`grant` 仅用于后续签名 URL 的限流与审计，不构成安全边界（§8.5.3）。
+> 客户端用口令 + `pwdSalt` 算 `KEK_pw`，逐个 AEAD 解封 `AK_e`。**密码错了会解封失败，服务端无从知晓**——它只按限流发放信封。`grantToken` 只用于后续 `GET /albums/{id}/items` 与签名 URL 的限流与审计（请求头 `X-Album-Grant`），**不构成安全边界**：真正的门是客户端解不出 `AK`（§8.5.3）。
 
 **⑥ 增量同步**
 
@@ -1559,6 +1639,9 @@ const img = aeadDecryptStream(fk, await (await fetch(url)).arrayBuffer());
 | `REGISTER_TOKEN_INVALID` | 401 | 否 | 初始化票据无效/过期；重新登录再走首次设置 |
 | `MK_ENVELOPE_MISSING` | 409 | 否 | 服务端没有任何 `MK` 封装（初始化未完成）；客户端应引导"重新生成恢复码"（§6.3.3） |
 | `RATE_LIMITED` | 429 | 是 | 按 `Retry-After` 退避 |
+| `STORAGE_KEY_FORBIDDEN` | 403 | 否 | `storageKey` 不属于调用者/本库/本上传会话（跨租户对象引用，v2.1 R33） |
+| `SHARE_ITEM_NOT_IN_ALBUM` | 403 | 否 | 创建分享链接时条目不属于该相册（防止把任意素材塞进快照） |
+| `HASH_ALG_UNSUPPORTED` | 400 | 否 | 客户端报告的 `hashAlg` 与服务端登记的库算法不一致（**禁止运行时回退**，v2.1 R34） |
 | `QUOTA_EXCEEDED` | 402 | 否 | 超出容量（默认 5 GiB）：**只挡新的上传提交**，已上传与已有素材不受影响（§8.10）；返回 `usedBytes`/`quotaBytes`/`needBytes` 供客户端展示"差多少" |
 | `VERSION_UNSUPPORTED` | 426 | 否 | 强制升级 |
 | `UPLOAD_EXPIRED` | 410 | 是 | 重新申请上传目标（已完成分片仍有效） |
@@ -1786,9 +1869,10 @@ const img = aeadDecryptStream(fk, await (await fetch(url)).arrayBuffer());
 ```
 MK（用户层根密钥，§6.3.2）
  ├── LK（云图库密钥，32B 随机，每用户唯一，被 MK 包裹）        ← 库链：管"内容怎么解"
- │    ├── k_dedupe = HKDF(LK,"dedupe")  → dedupeTag = HMAC(k_dedupe, BLAKE3(明文))
- │    ├── FK        = HKDF(LK,"fk"‖hash)      → 内容加密（thumb/preview/original）
- │    └── nonce     = HKDF(LK,"nonce"‖hash)   → 确定性 nonce
+ │    ├── k_dedupe = HKDF(LK,"dedupe")  → dedupeTag = HMAC(k_dedupe, BLAKE3-256(明文))
+ │    ├── FK        = HKDF(LK,"fk"‖dedupeTag) → 每素材一把（新设备可重算，无需信封）
+ │    ├── FK_variant= HKDF(FK,"variant"‖v)    → thumb/preview/original/live_video 各自一把
+ │    └── header    = random(24B)            → 随密文存，**不做确定性派生**
  │
  └── UK（用户身份密钥对 X25519；私钥被 MK 包裹后存服务端）      ← 册链：管"谁能看到哪些引用"
       └── AK_e（相册密钥，32B 随机，按 epoch 版本化）
@@ -2106,7 +2190,7 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
 ```
 本人浏览云图库（已持 LK：登录时 MK 解库信封）
  ├─ GET /library/assets?groupBy=day&source=&deviceId= → 服务端只按本人的 library_id 过滤（无需 ACL 判断）
- ├─ FK = HKDF(LK,"fk"‖BLAKE3(明文))：明文哈希在本机，**直接算，不依赖任何信封**
+ ├─ FK = HKDF(LK,"fk"‖dedupeTag)：dedupeTag 来自元数据，**换机也能重算，不依赖明文与信封**（v2.1）
  └─ 走公共尾段
 
 成员打开相册（已持 AK_1…AK_e：登录后 UK 解各 epoch 信封，一次拉齐）
@@ -2171,7 +2255,7 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
  ├─ ③ INSERT tombstones(scope='library', entity='asset', …)
  │    INSERT tombstones(scope='album',   entity='album_item', …)   ← 每条受影响的相册各一条
  ├─ ④ UPDATE libraries SET asset_count = asset_count - 1（**used_bytes 不变**，对象还在；60 天后清理时才减）
- └─ ⑤ 提交 → 异步 job 在 60 天后：删对象 → refcount-- → 删 asset_files → 删 assets 行 → 删残留 album_items
+ └─ ⑤ 提交 → 异步 job 在 60 天后：删对象 → 删 asset_files/asset_resources → 删 assets 行 → 删残留 album_items（v2.1 无 refcount）
 ```
 
 **回滚/补偿规则**：任何一步失败则整体回滚（都在一个事务里）；对象删除失败时**不回滚业务状态**（那会让用户看到"删了又回来了"），而是让 job 重试并在告警里累计。**宁可对象多留几小时，也不让用户看到状态倒退。**
@@ -2266,7 +2350,7 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
 | 项 | 设计 |
 | --- | --- |
 | 开关 | 创建链接时可选；可后加/后改（改 = 重新包裹 `CK`，不重建链接、不换 URL 的 `linkId`） |
-| 密码校验 | `密码 + pwd_salt → Argon2id(64 MiB, t=3) → KEK_link`，解 `ck_wrapped_by_pwd` 得 `CK`；**服务端不校验、不记录**（错误即 AEAD 失败，提示来自本地） |
+| 密码校验 | `密码 + pwd_salt → Argon2id(32 MiB, t=3) → KEK_link`（**按 `share_links.pwd_kdf` 记录参数执行**，慢设备可再降档），解 `ck_wrapped_by_pwd` 得 `CK`；**服务端不校验、不记录**（错误即 AEAD 失败，提示来自本地） |
 | 强度 | 与相册密码同级：本地 zxcvbn ≥ 3，或一键生成 6 词口令 |
 | 真实价值 | 防"链接被随手点开/被转发后立刻被看"；**不防**有动机的攻击者（拿到链接即可离线爆破密码） |
 | 明确告知 | "链接 + 密码发在同一个群里 = 没有密码" |
@@ -2306,7 +2390,9 @@ POST /v1/albums/9H4M2KXQ7T3ZP8VA/rekey
 
 #### 8.12.8 分享页的技术约束
 
-- 静态资源**自托管**，`CSP: default-src 'self'`，**零第三方脚本/字体/统计/广告**；libsodium.js 固定版本 + SRI 校验。
+- 静态资源**自托管**，零第三方脚本/字体/统计/广告；**CSP 必须写成显式白名单**（v2.1，P0-9）：`default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self' https://api.well-time.com; font-src 'self'; worker-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`。逐条理由：WASM 需要 `'wasm-unsafe-eval'`、解密图是 `blob:`、API 在 `api.` 子域、libsodium.js 可能起 Worker；按字面写 `default-src 'self'` 会让分享页**直接打不开**（ADR-46）。
+- `/s/*` 必须对 `https://share.well-time.com` 放行 CORS（`GET/POST`，`Access-Control-Allow-Headers: Content-Type`，**不带凭据**）。
+- **fragment 兜底**：无密码链接的 `CK` 只在 `#` 后，部分 IM/二维码工具会剥离 → 页面检测 `location.hash` 为空时显示"链接不完整，请让分享者重新发送完整链接"，并提供"粘贴密钥"输入框；密码链接的 `CK` 在服务端有 `ck_wrapped_by_pwd`，天然更稳，创建页对"要长期发给长辈"的场景**建议开启密码**。libsodium.js 固定版本 + SRI 校验。
 - `CK` 只存在内存变量：不写 `localStorage`/Cookie/IndexedDB，不进 `postMessage`，不拼进二次跳转 URL。
 - 响应头：`Referrer-Policy: no-referrer`、`Cache-Control: no-store`、`X-Robots-Tag: noindex, nofollow`、`X-Frame-Options: DENY`。
 - 保留 URL 的 fragment（否则刷新即失效）——这是刻意的取舍：**刷新体验 > 隐藏地址栏**，且 `no-referrer` + 不加载第三方资源已把外泄路径压到最小。
@@ -2344,7 +2430,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 | 项 | 决策 | 理由 |
 | --- | --- | --- |
 | PIN 长度 | ≥6 位数字（允许自定义字母数字则 ≥8 位） | 6 位 + 5 次退避 ≈ 可接受的本地抗猜；再长用户会关掉应用锁 |
-| PIN 派生 | Argon2id 64 MiB / t=3（比主口令低一档） | 应用锁每天要解几十次，必须兼顾解锁延迟（中端机目标 ≤400 ms） |
+| PIN 派生 | Argon2id 64 MiB / t=3（比主口令低一档），参数随信封存储、解密只用信封内参数 | 应用锁每天要解几十次，必须兼顾解锁延迟；v2.1 把目标修正为**中端机 P50 ≤800 ms、P95 ≤1.5 s**（原"≤400 ms"在低端机与旧机型上不可达），并允许"正在解锁"遮罩 + 取消 |
 | 生物识别 | 包裹的是 `LDK`（不是 `MK`），失败 3 次回落 PIN | 生物识别只承担"方便"，不承担"唯一性"；回落路径必须存在 |
 | 生物模板变化 | 新增指纹/面容后旧保护项失效 → 要求 PIN 重新绑定 | 这是系统安全特性，必须在 UI 里事先说明 |
 | 密钥不上云 | `LDK` 封装**不参与 iCloud/系统备份**（`isExcludedFromBackup` / `allowBackup=false`） | 否则"备份恢复"会绕开应用锁 |
@@ -2372,6 +2458,20 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 
 **产品口径**：iOS 上我们**不会**宣称"禁止截屏"，只宣称"截屏会被提示、录屏会被遮挡"。这是平台能力差异，必须在帮助中心写清，避免用户在 iOS 上截图后产生"你们说不能截"的信任落差。
 
+#### 8.13.5 忘记 PIN、离线爆破与"设备密码重置"（v2.1）
+
+| 问题 | 规则 | 理由 |
+| --- | --- | --- |
+| 6 位 PIN 的离线空间只有 10⁶ | `LDK` 封装在 `KEK_local` 之外**再绑一层 Secure Enclave / Android Keystore（StrongBox 优先）硬件密钥**；封装拷到别的设备上无法解开，也**无法离线穷举** | Argon2id 只能抬高单次成本，挡不住"把封装拷走慢慢试"；硬件绑定把攻击面锁回本机 |
+| UI 承诺"用设备密码重置应用锁" | 允许，但只允许"**重置应用锁 + 清空本地缓存**"；**不允许**"用设备密码解锁并保留数据" | 否则"拿到已解锁手机也打不开"这条前提直接失效（§8.13.1） |
+| 与"忘记 PIN 只能重装"的旧表述冲突 | 统一为：**可重装，或在系统支持时用设备密码重置（清缓存）**；两条路结束后都必须重新登录 + 输入恢复码才能看到云端内容 | 本地缓存是"副本"，云端才是唯一事实；重置清本地不损失任何已备份素材 |
+| PIN 选取 | 保留 ≥6 位，但本地拒绝明显弱 PIN（连续/重复/生日/与设备密码相同） | 6 位 + 5 次退避是本地抗猜的下限，弱 PIN 直接击穿它 |
+
+**固定文案（帮助中心与重置弹窗逐字一致）**：
+
+> 忘记 PIN：可以用手机的系统密码**重置应用锁**（会清除本机的缓存缩略图与已下载原图副本），随后重新登录，并用**恢复码**解锁云端照片。云端数据不会丢失。
+
+**验收**：把 Keychain/Keystore 中的 `LDK` 封装导出到另一台设备后无法解密；用设备密码重置后本地缓存不可读、云端内容需恢复码；全端不存在"用设备密码解锁并保留数据"的路径。
 
 ### 8.14 云图库：每用户唯一的私有备份域
 
@@ -2465,7 +2565,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 | **中置信（建议保留）** | 6 条满足，但校验时间早于本地文件修改时间（文件被编辑/替换过），或该素材从未在本机成功回读验证过 | 列表里显示但**默认不勾选**，标"建议保留（本地文件有变动）"；用户可手动勾选，需额外确认 |
 | **低置信（不展示）** | `pending`/`mismatch`、上传中、收藏、最近使用、映射缺失、权限不可见 | **不出现在清理列表**（不展示比展示更安全：用户看不到就不会想删） |
 
-**增量索引（性能的关键）**：客户端维护一张本地表 `local_cleanup_index(asset_id PK, local_identifier, size_bytes, source, taken_at, verify_state, verified_at, last_used_at, tier, indexed_at)`：
+**增量索引（性能的关键）**：客户端维护一张本地表 `local_cleanup_index(PK(asset_id, local_identifier), local_identifier, size_bytes, source, taken_at, verify_state, verified_at, last_used_at, tier, indexed_at)`：
 
 - **备份完成即打标**：`assets:batch` 成功后，服务端返回的 `verifyState` 落到索引，`tier` 立即从"不可删"变为"高/中置信"——用户不需要等一次全量扫描。
 - **增量更新**：PhotoKit 的 `PHPhotoLibraryChangeObserver` / MediaStore 的 `ContentObserver` 只处理变化的资产（新增/删除/编辑），不全表重扫。
@@ -2543,6 +2643,60 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 
 ---
 
+### 8.16 v2.1 技术修订对照（终审 P0 与关键 P1）
+
+> 本节是开发实现的**强制口径**：与前面章节冲突时，以本节为准（其余章节已同步改写）。
+
+#### 8.16.1 九项 P0
+
+| 项 | 问题 | v2.1 规则（实现口径） | 落点 |
+| --- | --- | --- | --- |
+| P0-1 | `FK` 由明文哈希派生，换机/重装/清理后解不开自己的库 | `FK = HKDF(LK,"fk"‖dedupeTag)`，`dedupeTag` 由服务端元数据返回；**不存 `FK` 信封**；新设备用 `LK` 重算即可解密任意素材 | §5.4、§7.2、§8.9 |
+| P0-2 | 三档变体共用 `FK` 与"确定性 nonce" → nonce 复用 | 每变体独立密钥 `FK_variant = HKDF(FK,"variant"‖variant)`；**header 24B 随机、随密文存**；容器 `[magic \| ver \| header \| chunk_size \| chunks]`；`ciphertext_sha256` 覆盖整容器 | §5.4、§7.2、§8.16.2 |
+| P0-3 | BLAKE3 可回退 SHA-256，哈希参与 KDF | **删除运行期回退**；`libraries.hash_alg`/`assets.hash_alg` 版本化（`blake3-256-1`）；FFI 加载失败时**阻止上传**（`HASH_ALG_UNSUPPORTED`），不降级 | §2.2、§5.4、§7.2 |
+| P0-4 | `assets:batch` 接受客户端 `storageKey`；链接可塞任意 `assetId` | key **服务端生成**，绑定 `upload_sessions`；三重校验（uid 前缀 / `storage_objects.library_id` / 会话 `completed`）→ `STORAGE_KEY_FORBIDDEN`；建链接校验条目属于 `album_items(active)` → `SHARE_ITEM_NOT_IN_ALBUM` | §7.3 #11/#35、§7.5 |
+| P0-5 | "后台即锁清密钥"与"后台上传 3000 张"互斥 | **两阶段**：整理（加密）仅前台/充电窗口 → 加密队列落盘；后台只续传密文；未加密项显示"等待解锁后继续"；文案不承诺"关掉也整理" | §5.1.1、§8.15.4 |
+| P0-6 | 只有"一个原图文件"，Live Photo/RAW+JPEG/编辑版无法一字节还原 | 新增 `asset_resources`（`photo`/`live_video`/`raw`/`adjustment`/`depth`），每资源独立 `storage_key`/容器/`is_required`；`verify_state='verified'` = **全部必需资源齐全且校验通过** | §7.2、§8.15.3 |
+| P0-7 | 秒传 `reused=true` 与 `UNIQUE(library_id,dedupe_tag)` 冲突；本地索引一 asset 只能一条 | 秒传**复用已有 `assetId`**（不调 `assets:batch` 新建）；本地索引 PK 改 `(asset_id, local_identifier)`；删除 `storage_objects.refcount` | §5.4、§8.15.3、§7.2 |
+| P0-8 | 多表各自 `seq` + "全局 seq" 会漏事件 | 新增 `changes` 单表（同事务写入）+ 提交水位（`xid8 < pg_snapshot_xmin`）；`tombstones` 并入 `op='delete'`；各表 `seq` 仅作行版本、**不对外** | §7.2、§7.3 #14 |
+| P0-9 | 分享页 `CSP: default-src 'self'` 会封死 WASM/blob/API；fragment 被剥离即白屏 | 显式白名单（`'wasm-unsafe-eval'`、`img-src blob:`、`connect-src https://api.well-time.com`、`worker-src blob:`）；CORS 放行分享域；fragment 缺失时给"粘贴密钥"兜底，并对长期分享建议开密码 | §8.12.8 |
+
+#### 8.16.2 关键 P1（不改会返工）
+
+| 项 | 规则 | 落点 |
+| --- | --- | --- |
+| P1-1 | **所有信封绑定 AAD**：`mk_envelope_recovery` 用 `"mk\x00"‖userId‖kdfId`，`lk_wrapped` 用 `"lk\x00"‖userId‖libraryId`，`album_key_envelopes` 用 `"ak\x00"‖albumId‖epoch‖userId`，`album_items.wrapped_fk` 用 `"item\x00"‖albumId‖assetId‖epoch`，`share_link_items.wrapped_fk` 用 `"link\x00"‖linkId‖assetId‖variant`；解封前校验 AAD，失败即 `AEAD_MISMATCH` | §6.3、§7.2 |
+| P1-2 | **`UK` 必须具备签名能力**（X25519 + Ed25519 两把，或 XEdDSA）：成员代补信封时由 owner 或任一代劳者签名，客户端验签后才接受，防信封投毒；`uk_pub` 字段拆 `uk_enc_pub`/`uk_sig_pub` | §6.3.2、§7.2 |
+| P1-3 | **KDF 参数随信封存、解密只用信封内参数**（禁止"按设备当前档位"解旧信封）；Argon2id 一律走原生 C（libsodium），不进 Dart isolate；解锁延迟目标改为**中端机 P50 ≤800 ms、P95 ≤1.5 s**（原"≤400 ms"偏乐观）；浏览器链接页默认 32 MiB/t=3 | §6.3.1、§8.13.2、§8.12.4 |
+| P1-4 | **应用锁抗离线爆破 + 重置语义**：`LDK` 封装在 `KEK_local` 之外再绑一层 Secure Enclave / Android Keystore（StrongBox 优先）硬件密钥，封装拷走也无法离线穷举；系统设备密码只能"**重置应用锁 + 清本地缓存**"，不能"解锁并保留数据"，重置后仍需登录 + 恢复码才能看云端 | §8.13.5、附录 C |
+| P1-5 | 链接密码与相册口令**统一强度策略**：≥6 位且非纯数字，或生成式 6 词；纯 6 位数字仅允许"临时链接"，创建页默认给生成式口令 | §8.5.1、§8.12.4 |
+| P1-6 | **`stories.key_epoch` + rekey 重封故事文本**（v2.0 已落地：`stories.key_epoch NOT NULL`，时间线按成员 `joined_epoch` 过滤）；v2.1 起**视为不可回退项**，不得改回"故事文本永不重封" | §7.2、§8.0.2、附录 E.1 |
+| P1-7 | `GET /albums/{id}/keys` **只返回 `epoch ≥ joined_epoch` 的信封**；成员被移除时同事务删除其未领取信封 | §7.3 #27 |
+| P1-8 | `share_link_items` 不使用 `ON DELETE CASCADE`：素材被彻底删除时保留行、标 `unavailable`，页面显示"该内容已不可用"而不是整条链接 500 | §7.2、§8.12.2 |
+| P1-9 | `assets.taken_tz_offset` 记录拍摄地时区偏移；按天分组用**本地拍摄日**（`taken_at AT TIME ZONE offset`），跨时区不重排 | §7.2、§8.14 |
+| P1-10 | 相册宫格/时间线补索引：`album_items(album_id, story_id, added_at DESC)`、`album_items(album_id, state, added_at DESC)`，禁止按 `assets.taken_at` join 排序 | §7.2 |
+| P1-11 | `album_members` 加**唯一 owner** 部分索引（已在 §7.2 落地）；`storage_objects.refcount` 删除（已落地） | §7.2 |
+| P1-12 | **`asset_resources.content_type` 是唯一的格式来源**：导出文件名与扩展名、分享页 `Blob` 类型、播放器选择全部取它；`assets.media_type` 只用于 UI 分组；MVP 不引入 `codec`/`container` 列（系统播放器按 `content_type` 试探） | §7.2、§8.12.3 |
+| P1-13 | 删除 `libraries.seq`/`assets.seq` 等对外语义；`lastEvent*` 命名统一为 `lastChangeSeq`（客户端侧） | §7.2、§7.4 ⑥ |
+| P1-14 | 补三类接口：相册回收站恢复 `POST /albums/{id}:restore`、导出下载 `GET /account/export/{jobId}`、分享链接修改（仅延长有效期，`PATCH /share-links/{id}`） | §7.3 |
+| P1-15 | **密码解锁的 grant 闭环**：`password:unlock` 返回一次性 `grantToken`（TTL 30 min，绑定 `userId+albumId`）；`GET /albums/{id}/items` 与签名 URL 接口要求 `X-Album-Grant`，缺失即 `ALBUM_PASSWORD_REQUIRED`；`POST /account/delete` 改为**短信/微信二次验证 + 确认串**，不要求口令（无口令模型） | §7.3 #18/#31/#33、§7.4 ⑤ |
+| P1-16 | `POST /uploads/{id}/complete` 支持批量（≤50 个 uploadId）；`uploads:batch`/`assets:batch` 带 `Idempotency-Key`，重复请求返回同结果 | §7.3 #8/#9/#11 |
+| P1-17 | iOS：加密队列文件用 `NSFileProtectionComplete`，**锁屏后不可读属于预期**（因为锁屏时不做加密）；遮罩用原生 `UIWindow` 覆盖，不用 Flutter 层 | §8.13.2/§8.13.3 |
+| P1-18 | **iOS 非本地素材要显式建模**：扫描阶段给每个候选标 `availability`（本地 / 需 iCloud 下载 / 共享相册 / 不可用）；"需 iCloud"项仅 Wi-Fi、显示"正在取回原图"并单独限速；共享相册资产**默认不进备份候选**；"已备份"判定以**原始资源真正读到并校验通过**为准，不用 `PHAsset` 存在性代替 | §5.1、§8.15.2 |
+| P1-19 | Android `minSdk 26`；HEIC 解码走系统 `ImageDecoder`；API 33 分类型权限；`createDeleteRequest` 每批 ≤1000（§8.15.5） | §8.15.2 |
+| P1-20 | **`preview` 统一 JPEG q≈80**（双端可编码、所有浏览器可渲染）；`thumb` 用 WebP，iOS 编码失败回退 JPEG；**MVP 不用 AVIF**；实际格式写入 `content_type`，分享页按它渲染 | §4.4、§8.12.3 |
+| P1-21 | 签名 URL 与 CDN 冲突：分享页对小图走**服务端代理**（`/s/{linkId}/blob/{assetId}?v=preview`，短缓存 + `private`），大对象才用签名 URL；CDN 只缓存 `thumb` 密文（可公开的密文，长缓存） | §8.12.8 |
+| P1-22 | UI 的"重复照片/连拍相似/模糊"分类**不进 MVP**：需要端侧 CV，架构只提供 `verify_state`、`is_favorite`、`taken_at`、大小；分类仅"视频 > 大图 > 截图"按收益排序 | §8.15.3、UI |
+| P1-23 | **UI 与架构的四处硬对齐**：① 分享页不显示昵称，改「一位朋友分享」（服务端不存昵称）；② "不能下载"改「不支持批量下载」（浏览器可保存当前图）；③ 清理完成页"最近删除"改为**系统相册引导**（无公开 API 直达）；④ 恢复码 24 词与 52 字符 Base32 **等价**，UI 写明"两种写法等价" | §8.12.3、§6.3.4、§2.4 |
+
+> 上表只收"按现文档实现会返工"的 P1；P2（命名收敛、限流桶、导出限额、`taken_at` NULL 排序等）在实现中顺手处理，不进入 v2.1 的强制口径。
+
+#### 8.16.3 与 v2.0 的差异（一句话）
+
+`FK` 改由 `dedupeTag` 派生、变体密钥独立且 header 随机、哈希去回退并版本化、`storageKey` 服务端生成、加密/传输入为两阶段、资产支持多原始资源、秒传复用素材且本地索引改复合主键、同步改单一 `changes` 日志、分享页 CSP 显式白名单——**这九项都是把"优化写法"改回"可验证的正确实现"，不改变任何产品语义**。
+
+---
+
 ## 9. MVP 范围与明确不做的事
 
 ### 9.1 MVP 目标（10 个可验证的用户结果）
@@ -2564,7 +2718,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 | --- | --- |
 | 账号 | **微信登录**、**手机号 + 短信验证码**、身份绑定与换绑/解绑（至少保留一种）、首次初始化生成恢复码（可选独立口令）、注销（7 天冷静期）；**不做邮箱与密码登录** |
 | **容量** | 5 GiB 免费额度、用量页四块展示（已用/回收站/来源/设备）、超额 `QUOTA_EXCEEDED` 拦截与引导、删除后释放（60 天或提前彻底删除） |
-| **应用锁** | PIN 设置/修改、生物识别绑定与回落、自动锁定策略（0/15s/1min/5min）、切换器遮罩、截屏/录屏防护、本地库与缓存加密、忘记 PIN 的重装引导 |
+| **应用锁** | PIN 设置/修改、生物识别绑定与回落、自动锁定策略（0/15s/1min/5min）、切换器遮罩、截屏/录屏防护、本地库与缓存加密、忘记 PIN 的重置与重装引导（§8.13.5） |
 | **云图库** | 宫格列表、按天分组、按来源/设备筛选、空间管理与用量、回收站（**60 天**）与恢复、批量清理本地引导、"已安全备份"标记；**无成员、无密码、无链接** |
 | 相册 | **相册列表（我创建的 / 我加入的）**、创建/改名/删除相册、加密相册名、**相册内时间线（默认）↔ 宫格切换**、成员与权限、可选密码保护；**不再有"默认相册"，也没有全局时间线** |
 | **故事** | 新建（**只填日期**，标题可选）+ 编辑（进入详情后补标题/说明/改日期）、删除故事、把条目归入/移出故事、散片区、**故事详情分页**；**故事归属相册（`album_id NOT NULL`）**；owner 任意、`upload` 仅自己创建的（但可把自己的照片放进他人故事）、`view` 只读；**MVP 不做地点、起止区间、封面选择、评论** |
@@ -2607,7 +2761,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 | 第三方相册导入（网盘/微信/其他云相册） | 数据源对接与合规成本高，非核心 |
 | 多账号切换 / 组织空间 | 私人产品，一人一号 |
 | 服务端"智能去重/相似图识别" | 无内容能力 |
-| 服务端托管 PIN / 应用锁找回 / 密保问题 | 上传即等于"服务端能开锁"（§8.13.6） |
+| 服务端托管 PIN / 应用锁找回 / 密保问题 | 上传即等于"服务端能开锁"（§8.13.5） |
 | 旧数据迁移/兼容层 | 无历史包袱，不写（§7.6） |
 
 ### 9.4 待定项清单（本轮已裁决 / 仍需产品拍板）
@@ -2758,7 +2912,7 @@ PIN（≥6 位，独立于登录身份）                生物识别（Face ID 
 2. **关键杠杆**：① 冷热分层（90 天未访问下沉，降 30–40%）；② 派生图与本地缓存的命中率；③ 密文走 CDN（比直连便宜 50–70%）；④ **短信限流**（这是本版唯一新增的变动成本，且完全可控）。
 3. **不建议自建对象存储**：MinIO 集群的运维人力（至少 0.5 人）远超节省的存储费用，且可靠性风险高。等到存储成本 > ¥20 万/月时再评估。
 4. **成员与密码几乎不增加存储成本**：加成员只多 `album_key_envelopes`（成员数 × epoch 数，个位数到十几条/人），密码只多 `album_password_envelopes`（epoch 数条），每条约 80–100 字节；素材不复制、不重复计费。密码的额外成本在**客户端算力**（每次解锁一次 Argon2id，约 1.5 s）。
-5. **分享链接与应用锁几乎不增加成本**：链接只多 `share_link_items`（每条 80 B × 条目数，200 条约 16 KB），内容引用既有对象、不复制；真正的增量是**匿名出口流量**（家人看预览图，单次几十 MB 量级，走 CDN 计费）。应用锁是纯客户端能力，服务端零数据零算力，只增加客户端一次 Argon2id（≤400 ms）。
+5. **分享链接与应用锁几乎不增加成本**：链接只多 `share_link_items`（每条 80 B × 条目数，200 条约 16 KB），内容引用既有对象、不复制；真正的增量是**匿名出口流量**（家人看预览图，单次几十 MB 量级，走 CDN 计费）。应用锁是纯客户端能力，服务端零数据零算力，只增加客户端一次 Argon2id（中端机 P50 ≤800 ms，v2.1）。
 6. **5 GB 对"重度用户"不够，这是有意的**：1 万张照片 ≈ 30 GB。免费额度只覆盖"先把手机腾空"的第一步，重度用户必然进入付费档（`quota_plan='plus'`）；产品上必须给出"还差多少 / 如何只备份精选"的引导，而不是让用户在上传队列里反复失败。
 
 ### 11.3 部署形态建议
@@ -2873,6 +3027,10 @@ well-time/
 | R28 | **slogan「记录生活 · 传递爱」被改写**：换成 `-`/`—`/`•`/顿号、丢掉两侧空格、加感叹号、翻译成英文、在启动页拆成两行，或擅自把 slogan 加进应用锁页/通知/权限申请 | 品牌识别度的损耗是累积的，且"每端各写一版"会在截图评审与商店素材里露馅。slogan 是**逐字常量**：只允许出现在三处（启动页、分享页页脚、关于页），其余位置只写品牌名；建议做成单一样本文件 + 常量，禁止各端手写（§2.4） |
 | R30 | **分享链接跟随相册变化**（新增/移除实时反映到已发出的链接：披露面漂移、"我发给你的"与"你看到的"不一致、移除条目等于远程撤内容） | `share_link_items` 一次写入、永不跟随；`snapshot_item_count` 冻结；只在撤销/过期/素材彻底删除时失效；文案明确"要更新请重新生成"（§8.12.2） |
 | R31 | **出现跨相册的全局时间线**（一级 tab、"全部故事"流、故事卡片不显示所属相册），或故事脱离相册存在 | 故事会失去"谁的册、谁能改、谁能看"的上下文，相册退化为二级详情页——UI v1.0 的直接后果是用户"找不到相册"。入口固定为 云图库/相册/我的；时间线与故事只在相册内；任何故事视图必须能回到所属相册（§8.0.1、A11、A12） |
+| R33 | **客户端提交 `storageKey`，或服务端按客户端给的 key 签发/删除对象** | 跨租户对象引用一旦成立，"删自己的照片"就能删到别人的对象；key 必须由服务端按 `(uid, assetId, role, variant)` 计算并绑定上传会话，物理删除只允许本库路径（§7.3 #11、§8.16） |
+| R34 | **哈希算法运行期回退**（BLAKE3 → SHA-256），或 `hash_alg` 未落库 | 哈希是 `FK`/`dedupeTag` 的输入：回退即换钥匙，同一张图跨设备不可解、秒传失效、配额双计。算法随包编译、版本化登记，加载失败就**阻止上传**（§2.2、§5.4） |
+| R35 | **用明文哈希当 nonce / 三档变体共用一把密钥与 header** | 同一密钥下重复 nonce 会泄露明文 XOR 并破坏完整性（XChaCha20-Poly1305）；header 必须随机、每对象一份、随密文存（§5.4） |
+| R36 | **把"后台即锁清密钥"与"后台加密上传"同时承诺** | 两者物理互斥；只能承诺"加密在前台/充电窗口、后台只续传已加密队列"，否则首次备份必然停摆（§5.1.1） |
 | R32 | **推送、短信、运营商通道里出现任何明文内容**：相册名、故事标题、地点、文件名、缩略图 | 服务端与推送通道**本来就没有密钥**，一旦为了"通知好看"拼进明文，整个"平台看不到内容"的承诺当场破功，且会留在第三方通道日志里。只允许两类载荷：账号级事件（登录/设备/配额）与纯计数（"某本相册有 3 张新照片"）；验收需抓包核对 payload（§6.6、§8.13.3） |
 
 ---
@@ -2921,6 +3079,11 @@ well-time/
 | ADR-40 | **取消私密相册形态，只保留"普通相册 + 可选访问密码"** | 保留 `privacy_level='private'`（仅 owner / 无成员 / 无链接 / 每次必输） / 保留但允许成员 / 改为独立"保险箱"模块 | 删除，不保留兼容 | 私密相册要成立，必须同时维护"仅 owner""无成员""无链接""每次重输"四条不变量，每条都要 DB CHECK + 接口拒绝 + UI 隐藏 + 验收；而它要解决的诉求（"这册别给别人看"）由"不邀请成员 + 设一个相册密码"已经覆盖。多一个维度 = 多一整套边界与文案，收益接近零（§0、§8.5） |
 | ADR-41 | **5 GiB 配额不做预留（无 `quota_reservations`），presign 前预检，接受少量超额** | 预留表冻结字节 / 只在提交时校验 / 服务端硬限速 | 预检 + 容忍超额 | 预留要引入冻结、超时释放、崩溃恢复、对账四条状态机，是典型"为 0.1% 精确度写 30% 复杂度"；产品承诺只是"满了不能继续传"，且**绝不静默删旧**。代价是多设备并发可能超额几个百分点，运营侧按 `overQuota` 观察即可（§8.10） |
 | ADR-42 | **删除 `share_links.allow_original`，分享页永不下发 `original`** | 保留开关 / 允许下载原图（加水印）/ 只给原图不给预览 | 固定只给 `thumb`/`preview` | 链接一旦转发就失控，原图 = 可再分发的高精度副本；UI 已对外承诺"访客无法下载原图"。留一个恒为 false 的开关只会让后来者误以为"可以放开"，直接删掉最清楚（§8.12.3） |
+| ADR-43 | **哈希固定 BLAKE3-256 并版本化（`hash_alg`），删除运行期回退** | 允许回退 SHA-256 / 运行期探测后择一 | 固定 + 版本化 | 哈希是密钥输入，回退即换钥匙；BLAKE3 是纯软件算法，随包编译即可，"平台不支持"不成立（§5.4） |
+| ADR-44 | **`FK` 由 `dedupeTag` 派生，不再由明文哈希派生，也不存每素材 `FK` 信封** | 明文哈希派生 / 每素材 `fk_wrapped` / 由 `assetId` 派生 | `FK=HKDF(LK,"fk"‖dedupeTag)` | 明文哈希在换机/重装/本地清理后不存在，会让"恢复码能拿回照片"失效；`dedupeTag` 是服务端已有元数据，新设备可重算，且不增加信封存储（§5.4） |
+| ADR-45 | **三档变体各自派生密钥 + 随机 header，放弃"确定性密文"** | 确定性 nonce / 共用一把 FK / 自构造 secretstream state | 独立密钥 + 随机 header | 确定性密文对去重零收益（去重靠 tag），却会在多档明文之间造成 nonce 复用（密码学红线）；自造 state 触碰"禁止自造密码学"（§5.4） |
+| ADR-46 | **分享页 CSP 显式白名单 + CORS 放行分享域 + fragment 缺失兜底** | 按字面 `default-src 'self'` | 显式白名单 | 字面写法会同时封死 WASM、`blob:` 解密图与跨域 API，分享页直接打不开；`#k` 被 IM 剥离时必须给可操作提示（§8.12.8） |
+| ADR-47 | **同步改为单一 `changes` 变更日志 + 提交水位** | 各表 `seq` 混流 / 按实体分别拉取 | `changes` + `xid8` 水位 | `bigserial` 不保证提交顺序，并发下小 seq 会被永久跳过；漏掉"成员被移除"会让客户端保留已撤权的 `AK`（§7.2、§7.3 #14） |
 
 ## 附录 B：术语
 
@@ -2933,8 +3096,8 @@ well-time/
 | phone_hash / phone_enc | 手机号的 HMAC 索引（唯一）与 KMS 密文（展示/客服用，读取需审计）；**明文不入库**（R27） |
 | 身份与密钥分离 | 登录凭证（微信/短信）只换 token，不参与任何密钥派生；`MK` 仅由恢复码/独立口令解开（§0 前提 5、§6.3.3） |
 | KEK | Key Encryption Key，用于包裹 MK 的密钥（由口令或恢复码派生） |
-| FK | File Key，单个素材的内容密钥；= `HKDF(LK, "fk"‖BLAKE3(明文))`（同库内确定，便于秒传；三档变体共用一把） |
-| LK | Library Key，云图库密钥，32 字节随机，每用户唯一，被 MK 包裹；库链的根，派生 `FK`/`k_dedupe`/`nonce` |
+| FK | File Key，单个素材的内容密钥；= `HKDF(LK,"fk"‖dedupeTag)`（新设备可重算；每个变体再由它派生 `FK_variant`，**不共用一把**） |
+| LK | Library Key，云图库密钥，32 字节随机，每用户唯一，被 MK 包裹；库链的根，派生 `FK`/`k_dedupe` |
 | 云图库 | 每用户唯一的私有备份域：无成员、无密码、无链接，素材的唯一归属地（§8.14） |
 | 相册 | **核心载体与共享单位**：叙事容器（相册内时间线 + 故事 + 宫格），只通过引用使用素材，成员/密码/链接只属于它（§8.0） |
 | 故事 | 时间线的单位（一次旅行 / 一个生日 / 一段共同经历），**相册的下级对象**（`stories.album_id NOT NULL`），不跨册、不独立存在（§8.0.2） |
@@ -2961,9 +3124,9 @@ well-time/
 | 秒传 | 命中**同库**已有密文对象，跳过字节上传 |
 | 墓碑 Tombstone | 删除/移出引用的同步标记，带 `scope`（`library` 表示素材没了，`album` 表示某册不再引用它） |
 | 密码学擦除 | 销毁密钥使残留密文永久不可解，作为物理删除的兜底 |
-| 引用计数 refcount | 物理对象被同库多少个素材行引用；相册引用**不影响**它 |
+| 变更日志 changes | 单一同步日志表：所有写路径同事务插入，客户端只按它推进游标（v2.1 取代各表 `seq` 混流） |
 | verify_state | 服务端备份校验状态：`pending` / `verified` / `mismatch`；`verified` 是本地清理的唯一准入条件（§8.15.3） |
-| 可删索引 | 客户端本地表 `local_cleanup_index`，记录 `assetId ↔ 系统资产` 映射、大小、校验时间、最近使用与置信度 |
+| 可删索引 | 客户端本地表 `local_cleanup_index(PK(asset_id, local_identifier))`，记录 `assetId ↔ 系统资产` 映射、大小、校验时间、最近使用与置信度；**一个素材可对应多条本地记录** |
 | 置信度分级 | 高（可直接删）/ 中（建议保留，默认不勾选）/ 低（不展示）；分级只影响呈现，不改变"必须系统确认"（§8.15.3） |
 | 本地清理 | 删除手机本地文件以腾出空间；**不改服务端状态、不释放配额**（§8.15.1） |
 | 内部代号 | `well-time` / `wt-`：域名（`well-time.com`）、URL、邮箱、包名、代码、仓库、对象桶里允许出现；**界面文案里禁止**（§2.4、R24） |
@@ -2981,7 +3144,7 @@ well-time/
 - [ ] 去重：同账号两台设备备份同一批照片，第二次字节上传量为 0（派生图除外）
 - [ ] **只建库不建相册**：不创建任何相册的情况下，备份、宫格、按天分组、来源/设备筛选、回收站与恢复全部可用
 - [ ] **删相册不删素材**：删除含 500 张照片的相册后，`GET /library` 的 `assetCount` 与 `usedBytes` **完全不变**；对象与 `asset_files` 记录全部存在
-- [ ] **删素材 60 天**：素材回收站到期后对象 404、`asset_files` 无记录、`storage_objects.refcount=0`；30 天时仍可恢复（相册回收站仍是 30 天）
+- [ ] **删素材 60 天**：素材回收站到期后对象 404、`asset_files`/`asset_resources` 无记录、`storage_objects` 中不存在该 key（v2.1 无 `refcount`）；30 天时仍可恢复（相册回收站仍是 30 天）
 - [ ] **恢复回引用**：删素材 → 恢复，原先引用了它的全部相册里条目自动回到原位；用户手动移出的条目不回来
 - [ ] **一图多册**：同一张照片进 3 个相册，对象数不增加；从前 2 个相册移出后，第 3 个相册不受影响
 - [ ] **按来源/设备筛选**：上传时标 `source=screenshot` 的素材，只在截屏筛选项下出现；按 `deviceId` 筛选结果与上传设备一致
@@ -3001,7 +3164,7 @@ well-time/
 
 - [ ] 相册权限单独同意书上线
 - [ ] 隐私政策包含"口令丢失不可恢复""素材回收站 60 天 / 相册回收站 30 天"的明确表述
-- [ ] 隐私政策与帮助中心写明：应用锁 PIN/生物识别数据**不上传**、忘记 PIN 只能重装重登；iOS 无法阻止截屏、只能提示；**分享链接转发即失控**（无法识别身份、无法按人撤销）
+- [ ] 隐私政策与帮助中心写明：应用锁 PIN/生物识别数据**不上传**；忘记 PIN 可「重装重登」或「用系统密码重置应用锁（清本地缓存）」，两者之后都需重新登录 + 恢复码；iOS 无法阻止截屏、只能提示；**分享链接转发即失控**（无法识别身份、无法按人撤销）
 - [ ] 帮助中心写明**删除语义三件事**：删相册只解散故事、移出相册不删照片、删照片才会从所有相册里消失且在 60 天内可恢复
 - [ ] 导出功能可用（加密包 + 客户端解密）
 - [ ] 注销流程 7 天冷静期 + 硬删 + 备份重放验证
@@ -3062,6 +3225,30 @@ well-time/
 - [ ] **推送零明文**：抓包核对全部推送 payload 与短信模板，**不含**相册名、故事标题、地点、文件名、缩略图；只有账号事件与计数
 - [ ] **私密相册已移除**：全端无"私密相册"入口与文案；`albums` 无 `privacy_level` 列；`PATCH /albums/{id}` 传该字段返回 `PRECONDITION_FAILED`；错误码表中无 `ALBUM_PRIVATE_*`
 - [ ] **相册密码仍可选**：未设密码的相册仅成员可访问；设密码后非成员可凭密码只读（§8.5），不影响成员权限模型
+
+**v2.1 技术修订验收（对应 §8.16 九项 P0）**
+
+- [ ] **换机可解（P0-1）**：清空本地库 → 重装 → 登录 → 输入恢复码 → **未进入任何相册**的素材可下载并逐字节一致；全程不依赖任何本地明文哈希
+- [ ] **本地清理后可解（P0-1）**：用清理功能删掉本机全部原文件（云端不动），同一设备立即在线解密任意素材成功
+- [ ] **变体密钥独立（P0-2）**：同一素材的 `thumb`/`preview`/`original` 三份密文互为不可推导；两份不同明文加密后 header 不重复；`FK_variant` 由 `HKDF(FK,"variant"‖variant)` 算出，代码中不存在"共用 FK 的确定性 nonce"分支
+- [ ] **header 随机且随密文存（P0-2）**：每个对象加密生成新的 24 B header；容器 `[magic|version|header|chunk_size|chunks]` 解析通过；`ciphertext_sha256` 覆盖含 header 的全容器，篡改 header 后服务端校验失败
+- [ ] **哈希不回退（P0-3）**：iOS / Android / arm64 / x86_64 四端对 5 类文件算出的 `dedupeTag` 与 `FK` 完全一致；人为使 BLAKE3 FFI 加载失败 → 上传被阻止并返回 `HASH_ALG_UNSUPPORTED`(400)，不产生任何 SHA-256 派生的 tag，`assets.hash_alg` 恒为 `blake3-256-1`
+- [ ] **storageKey 归属（P0-4）**：从分享页签名 URL 抄下他人对象路径，提交给 `assets:batch` → `STORAGE_KEY_FORBIDDEN`(403)；客户端提交任意 storageKey 均被拒（接口不接收该字段）；删除自己素材后他人对象仍可正常下载
+- [ ] **分享条目归属（P0-4）**：owner 把不属于本册的 `assetId` 塞进 `POST /albums/{id}/share-links` → `SHARE_ITEM_NOT_IN_ALBUM`(403)，链接不创建、不产生 `share_link_items` 行
+- [ ] **锁定后仍续传（P0-5）**：上传 200 张途中切后台 → 已加密队列继续 PUT、未加密项停在"等待解锁后继续"；回前台自动接续且不重复加密；抓包确认后台时段内**没有任何明文读取或加密调用**
+- [ ] **多资源还原（P0-6）**：一台 iPhone 的 Live Photo（HEIC+MOV）、RAW+JPEG 对、编辑版，备份后在新设备恢复 → 文件数、总字节、`content_type`、`role` 与原机一致；系统相册识别为 Live Photo 与 RAW，不出现"只剩一张静态图"
+- [ ] **秒传复用素材（P0-7）**：同图第二次上传返回已有 `assetId`，`assets` 行数 +0、`used_bytes` +0；本机同一张图存在于两个 `local_identifier` 时，清理其中一份不影响另一份的映射
+- [ ] **并发同步不漏事件（P0-8）**：两个写事务并发提交（一个移除成员、一个新增条目）→ 单次 `GET /sync/changes` 两条都返回；客户端 ACL 与密钥撤权在同一次同步内生效；删除事件以 `op='delete'` 出现在同一日志中
+- [ ] **分享页可打开（P0-9）**：iOS Safari / Android Chrome / 微信内置 / QQ 内置 / 支付宝内置 打开同一条链接均可解密；把 `#k=` 剥掉后页面显示"粘贴密钥"兜底而非白屏；WASM 初始化成功、`blob:` 解密图可渲染；DevTools 外域请求数 = 0
+
+**v2.1 关键 P1 验收（会返工的那几项）**
+
+- [ ] **KDF 参数按信封解（P1-3）**：把某个信封的 `pwdKdf` 手工改为 32 MiB/t=3 后仍能解开（说明用的是信封内参数，不是设备当前档位）；Argon2id 在原生层执行，主 isolate 无掉帧；实测中端机 P50 ≤800 ms、P95 ≤1.5 s
+- [ ] **应用锁硬件绑定与重置（P1-4）**：导出 `LDK` 封装到另一台设备无法解密；用系统密码重置后本地缓存不可读、云端需恢复码；全端不存在"设备密码解锁并保留数据"的路径
+- [ ] **iCloud 取回（P1-18）**：开启"优化 iPhone 存储"的设备备份 100 张 iCloud-only 照片 → 显示"正在取回原图"、仅 Wi-Fi、最终全部校验通过；共享相册资产不进入备份候选
+- [ ] **派生物格式（P1-20）**：iOS/Android 各生成 100 张 `preview` 均为 JPEG q≈80；`thumb` 为 WebP（iOS 失败回退 JPEG）；Chrome/Safari/微信 X5 均按 `content_type` 正确渲染
+- [ ] **密码 grant 闭环（P1-15）**：已登录但未持 `X-Album-Grant` 请求开启密码的相册条目 → `ALBUM_PASSWORD_REQUIRED`(401)；grant 过期或跨相册复用 → 401/403；`account/delete` 无"口令 proof"字段
+- [ ] **导出格式（P1-12）**：导出 HEIC / JPEG / MP4 / MOV 各一份，扩展名与 `asset_resources.content_type` 一致，系统可直接识别打开
 
 **云图库、相册引用、成员与密码（MVP 验收项）**
 
@@ -3176,28 +3363,37 @@ well-time/
 
 ---
 
-## 附录 E：开发启动清单（v2.0）
+## 附录 E：开发启动清单（v2.1）
 
-### E.1 开工前必须先落地的 3 个决策（终审 P0）
+### E.1 开工前必须先落地的 10 个决策（v2.0 三项 + v2.1 七项）
 
 | # | 决策 | 落点 | 不做会怎样 |
 | --- | --- | --- | --- |
 | 1 | `stories.key_epoch` + 读取按"已持有信封"过滤 | §7.2 DDL、§8.0.2、接口 54/59 | 后补要迁移表 + 改客户端解密路径 |
 | 2 | 配额"presign 前预检、不预留、容忍少量超额" | §8.10、接口 8/11、`QUOTA_EXCEEDED` | 预留表一旦上线，删除它比加它更贵 |
 | 3 | 本地清理 **每批 ≤1000 项 + 逐批系统确认 + 部分成功记账** | §8.15.4/8.15.5、客户端清理状态机 | 双端行为不一致，Android 大清理必现失败 |
+| 4 | **`FK` 由 `(LK, dedupeTag)` 派生，库里不存 FK 信封**；`dedupeTag` 从"去重标签"升为"素材稳定标识" | §5.4、§6.3.2、§7.2 `assets.dedupe_tag`、接口 5/11、ADR-44 | 换机/重装/本地清理后库内素材永久不可解，事后只能加信封 + 全量重加密 |
+| 5 | **变体独立密钥 `FK_variant` + 随机 24 B header**，容器格式写死 | §5.4、§4.4、§7.2 `asset_files.header`、R35 | 三档共用密钥 + 确定性 nonce = nonce 复用，密文可比且不可上线 |
+| 6 | **哈希算法固定 BLAKE3-256、运行期无回退**，`hash_alg` 版本化 | §2.2、§6.3.1、§7.2 `libraries.hash_alg`/`assets.hash_alg`、R34 | 一次 FFI 失效即全库换钥匙：老素材打不开、同图重复上传 |
+| 7 | **`storageKey` 服务端按 `(uid, assetId, role, variant)` 生成并绑定 `upload_sessions`**；`assets:batch` 不接收客户端 key | §7.3 接口 11、§7.5 `STORAGE_KEY_FORBIDDEN`、R33 | 上线后无法回收该字段（客户端已依赖），跨租户引用只能靠补丁堵 |
+| 8 | **加密与传输两阶段**：整理/加密只在前台或充电空闲窗口，后台只续传已加密队列 | §5.1.1、§8.13.3、R36 | "后台即锁"与"后台上传"必须二选一，两者同时承诺则首备必然停摆 |
+| 9 | **应用锁 `LDK` 硬件绑定**（Secure Enclave / Keystore，StrongBox 优先）+ "设备密码只重置、不清数据"语义 | §8.13.5、§8.13.2、附录 C | 旧封装一旦发出去就永久弱；事后补做只能在用户重设 PIN 时逐步迁移 |
+| 10 | **KDF 参数随信封存 + 派生物格式固定**（`preview`=JPEG q80、`thumb`=WebP 失败回退 JPEG、MVP 无 AVIF，格式进 `content_type`） | §6.3.1、§8.13.2、§4.4 | 参数不随信封存会让"换参数即解不开旧信封"；格式上线后再改会出现新旧预览不一致 |
+
+> 这 8 项的共同特征：**都是"数据形状/密钥输入"级别的选择，一旦有真实用户数据就无法低成本回退**。其余 P1 可以在实现中调整，这 8 项必须在写第一行业务代码前定稿。
 
 ### E.2 Phase 0 任务顺序（按依赖，一条压一条）
 
 | 序 | 任务 | 产出（可验收） | 依赖 |
 | --- | --- | --- | --- |
 | 1 | 仓库与骨架 | monorepo 目录、CI（lint/test/build）、`docker compose` 起 PG16/Redis/MinIO、迁移工具、配置与密钥注入 | — |
-| 2 | 契约先行 | §7.2 DDL 全部落地（含 `libraries`/`albums`/`album_items`/`stories`/`share_links`）、sqlc 生成、§7.5 错误码常量、契约测试骨架 | 1 |
+| 2 | 契约先行 | §7.2 DDL 全部落地（含 `libraries`/`assets`/`asset_resources`/`asset_files`/`changes`/`albums`/`album_items`/`stories`/`share_links`）、sqlc 生成、§7.5 错误码常量、AAD 与 header 字段、契约测试骨架 | 1 |
 | 3 | 账号与密钥自举 | 短信/微信登录、`register:complete`、`MK` 生成、恢复码抄写确认、`keys/me` 信封、设备注册与吊销 | 2 |
-| 4 | 上传主链 | 扫描 → BLAKE3 → `dedupe_tag` → presign → multipart → commit → worker 校验 → thumb/preview 回传 | 3 |
+| 4 | 上传主链 | 扫描 → BLAKE3（无回退）→ `dedupeTag` → `FK_variant` 派生 → secretstream（随机 header）→ presign → multipart → commit → worker 校验 → thumb/preview 回传 | 3 |
 | 5 | 云图库读取 | 宫格分页、按天分组、按来源/设备筛选、`/library/usage` 用量与配额 | 4 |
-| 6 | **主链端到端验收** | 3000 张首备不崩、断点续传、重复照片秒传、换机用恢复码把照片全部拉回 | 5 |
+| 6 | **主链端到端验收** | 3000 张首备不崩、断点续传、重复照片秒传（复用 `assetId`）、换机用恢复码把照片全部拉回、Live Photo/RAW 一字节不差 | 5 |
 
-**Phase 0 的唯一目标**：**"备份 → 云图库看到 → 手机上删掉 → 需要时原样下载回来"** 这条端到端链路在双端跑通（含 E2EE、去重、配额）。相册、故事、成员、分享、清理都是挂在这条链上的下游能力，**不允许先做下游再补主链**。
+**Phase 0 的唯一目标**：**"备份 → 云图库看到 → 手机上删掉 → 需要时原样下载回来"** 这条端到端链路在双端跑通（含 E2EE、去重、配额、多资源、换机恢复）。相册、故事、成员、分享、清理都是挂在这条链上的下游能力，**不允许先做下游再补主链**。
 
 ### E.3 模块边界（谁改哪里，避免互相踩）
 
