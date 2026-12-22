@@ -63,6 +63,8 @@ type Querier interface {
 	CreateUser(ctx context.Context, arg CreateUserParams) (Users, error)
 	CreateWechatIdentity(ctx context.Context, arg CreateWechatIdentityParams) error
 	DeleteAlbumItemsByAsset(ctx context.Context, assetID string) (int64, error)
+	DeleteAlbumPassword(ctx context.Context, albumID string) (int64, error)
+	DeleteAlbumPasswordEnvelopes(ctx context.Context, albumID string) (int64, error)
 	DeleteAlbumRow(ctx context.Context, id string) (int64, error)
 	// 素材彻底删除（§8.10 删除顺序 ⑤）：必须先置分享快照 unavailable，再删对象，最后删行。
 	// 顺序由 internal/purge 保证；这里只提供单表操作，便于在同一个事务里串起来。
@@ -84,7 +86,10 @@ type Querier interface {
 	// 只有活跃成员能看到相册本体；`visible_item_count` 按本人 joined_epoch 过滤
 	// （from_join 成员看不到加入之前加入的条目，§8.4.2）。
 	GetAlbumForMember(ctx context.Context, arg GetAlbumForMemberParams) (GetAlbumForMemberRow, error)
+	// 取令牌时只认"未撤销"，过期与否由调用方比较，便于给出准确文案。
+	GetAlbumGrant(ctx context.Context, tokenHash []byte) (AlbumGrants, error)
 	GetAlbumMember(ctx context.Context, arg GetAlbumMemberParams) (AlbumMembers, error)
+	GetAlbumPassword(ctx context.Context, albumID string) (AlbumPasswords, error)
 	GetAsset(ctx context.Context, id string) (Assets, error)
 	GetAssetByDedupeTag(ctx context.Context, arg GetAssetByDedupeTagParams) (Assets, error)
 	GetAssetInLibrary(ctx context.Context, arg GetAssetInLibraryParams) (Assets, error)
@@ -113,7 +118,10 @@ type Querier interface {
 	GetUploadSessionForUser(ctx context.Context, arg GetUploadSessionForUserParams) (UploadSessions, error)
 	GetUser(ctx context.Context, id string) (Users, error)
 	IncrementSMSCodeAttempts(ctx context.Context, id int64) error
+	InsertAlbumGrant(ctx context.Context, arg InsertAlbumGrantParams) error
 	InsertAlbumMember(ctx context.Context, arg InsertAlbumMemberParams) error
+	// 审计（append-only，不含内容与密钥，§7.2）。
+	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
 	// 单一变更日志（P0-8）：所有写路径在同一事务内插入；客户端只按这一张表推游标。
 	InsertChange(ctx context.Context, arg InsertChangeParams) (InsertChangeRow, error)
 	InsertShareLinkHit(ctx context.Context, arg InsertShareLinkHitParams) error
@@ -141,6 +149,8 @@ type Querier interface {
 	// 少一个都说明调用者越权，整批拒绝（ASSET_NOT_IN_LIBRARY），不做"部分成功"。
 	ListActiveAssetIDsInLibrary(ctx context.Context, arg ListActiveAssetIDsInLibraryParams) ([]string, error)
 	ListActiveDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
+	// 签名 URL 的第二种归属：素材不在我库里，但在我能解锁的这个相册里（成员看别人的照片）。
+	ListAlbumAssetIDsForMedia(ctx context.Context, arg ListAlbumAssetIDsForMediaParams) ([]string, error)
 	ListAlbumItems(ctx context.Context, arg ListAlbumItemsParams) ([]AlbumItems, error)
 	// 相册内时间线（宫格同样用它）：排序键与云图库一致，素材被删后行由 worker 清掉。
 	ListAlbumItemsWithAssets(ctx context.Context, arg ListAlbumItemsWithAssetsParams) ([]ListAlbumItemsWithAssetsRow, error)
@@ -151,6 +161,7 @@ type Querier interface {
 	// 成员列表：带 `uk_pub`（成员的公开身份密钥，代补信封时用它做 ECIES 包裹）。
 	// 排序：owner 在最前，已加入的按加入时间，待接受的按邀请时间；已移出/已退出的不出现。
 	ListAlbumMembers(ctx context.Context, albumID string) ([]ListAlbumMembersRow, error)
+	ListAlbumPasswordEnvelopes(ctx context.Context, albumID string) ([]AlbumPasswordEnvelopes, error)
 	// 「我创建的 / 我加入的 / 待接受的邀请」三栏：按角色与状态切分，回收站与已删除的不出现。
 	// item_count 直接取列（写入时在同一事务里重算），避免列表页每行一次子查询；
 	// 可见条目数按本人 joined_epoch 过滤（from_join 成员只数他看得到的）。
@@ -215,13 +226,17 @@ type Querier interface {
 	RestoreAssets(ctx context.Context, arg RestoreAssetsParams) (int64, error)
 	// 失败重试：3 次以内回到 pending（按指数退避），超过则 failed 并留给告警。
 	RetryJob(ctx context.Context, arg RetryJobParams) (int64, error)
+	// 每次解锁成功都先撤掉同一成员手上的旧令牌：一个成员同时只有一个有效口令会话。
+	RevokeAlbumGrantsForUser(ctx context.Context, arg RevokeAlbumGrantsForUserParams) (int64, error)
 	// 删册即作废该册所有分享链接（§8.12）：恢复相册不恢复链接，撤销是单向的。
 	RevokeAlbumShareLinks(ctx context.Context, albumID string) (int64, error)
+	RevokeAllAlbumGrants(ctx context.Context, albumID string) (int64, error)
 	RevokeAllDevices(ctx context.Context, userID string) (int64, error)
 	// 吊销时保留 refresh_token_hash：刷新请求才能被识别成"设备已吊销"（DEVICE_REVOKED），
 	// 而不是笼统的 AUTH_INVALID。哈希本身不可反推出令牌。
 	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) (int64, error)
 	RevokeShareLink(ctx context.Context, id string) (int64, error)
+	SetAlbumAccessMode(ctx context.Context, arg SetAlbumAccessModeParams) (int64, error)
 	// 条目归入 / 移出故事（story_id 为空即移出）。`only_added_by` 给非 owner 用：
 	// upload 成员只能动自己加的条目。
 	SetAlbumItemStory(ctx context.Context, arg SetAlbumItemStoryParams) (int64, error)
@@ -249,6 +264,10 @@ type Querier interface {
 	// 相册条目：引用，不是归属；重复加入是幂等更新（§7.4 ③b）。
 	UpsertAlbumItem(ctx context.Context, arg UpsertAlbumItemParams) error
 	UpsertAlbumKeyEnvelope(ctx context.Context, arg UpsertAlbumKeyEnvelopeParams) error
+	// 相册访问口令与一次性 grantToken（§7.3 #18/#31/#33、§8.16.2 P1-15）。
+	// 设置 / 修改口令：只换信封与校验哈希，口令本身从不落库。
+	UpsertAlbumPassword(ctx context.Context, arg UpsertAlbumPasswordParams) error
+	UpsertAlbumPasswordEnvelope(ctx context.Context, arg UpsertAlbumPasswordEnvelopeParams) error
 	// 派生变体：thumb / preview / video_poster，各自独立密钥与随机 header（R35）。
 	UpsertAssetFile(ctx context.Context, arg UpsertAssetFileParams) error
 	// 原始资源：Live Photo / RAW+JPEG / 编辑版各自一行，storage_key 由服务端生成（R33）。

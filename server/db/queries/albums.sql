@@ -220,6 +220,15 @@ WHERE i.album_id = sqlc.arg(album_id)
     OR (sqlc.arg(scope)::text = 'story' AND i.story_id = sqlc.narg(story_id)::char(16))
   );
 
+-- name: ListAlbumAssetIDsForMedia :many
+-- 签名 URL 的第二种归属：素材不在我库里，但在我能解锁的这个相册里（成员看别人的照片）。
+SELECT i.asset_id FROM album_items i
+JOIN album_members m ON m.album_id = i.album_id AND m.user_id = sqlc.arg(user_id) AND m.state = 'active'
+WHERE i.album_id = sqlc.arg(album_id)
+  AND i.state = 'active'
+  AND i.key_epoch >= m.joined_epoch
+  AND i.asset_id = ANY(sqlc.arg(ids)::char(16)[]);
+
 -- name: ListAlbumKeyEnvelopesForUserByAlbums :many
 -- 列表页一次取回多册的信封（避免每册一次往返）；调用方取每册最大 epoch。
 SELECT * FROM album_key_envelopes

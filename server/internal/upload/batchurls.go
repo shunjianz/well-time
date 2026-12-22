@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	dbgen "github.com/well-time/well-time/server/db/gen"
@@ -50,8 +51,34 @@ type SignedSlot struct {
 	FallbackVariant string `json:"fallbackVariant,omitempty"`
 }
 
+// AlbumGate 是相册口令闸门（由 albums 模块实现）。
+//
+// 签名 URL 是"能直接拿到密文"的接口，所以口令相册必须在这里也卡一道
+// （§8.16.2 P1-15）：带 `albumId` 的请求要 `X-Album-Grant`，且素材必须在该相册里。
+type AlbumGate interface {
+	// CheckGrant 校验 userId 在该相册上的 grantToken；相册无口令时直接放行。
+	CheckGrant(ctx context.Context, userID, albumID, token string) error
+	// AlbumMediaAssetIDs 返回"在这张相册里且对该成员可见"的素材 ID。
+	AlbumMediaAssetIDs(ctx context.Context, userID, albumID string, assetIDs []string) ([]string, error)
+}
+
 // BatchURLs 处理 POST /assets:batch-urls。
 func (s *Service) BatchURLs(ctx context.Context, userID string, items []BatchURLItem) ([]SignedSlot, error) {
+	return s.batchURLs(ctx, userID, "", "", items)
+}
+
+// BatchURLsForAlbum 是"相册视图"的签名 URL：必须过口令闸门，素材可以不属于自己的库。
+func (s *Service) BatchURLsForAlbum(ctx context.Context, userID, albumID, grant string, items []BatchURLItem) ([]SignedSlot, error) {
+	if s.albumGate == nil {
+		return nil, httpkit.NewError(contract.CodeAlbumPasswordRequired, nil)
+	}
+	if err := s.albumGate.CheckGrant(ctx, userID, albumID, grant); err != nil {
+		return nil, err
+	}
+	return s.batchURLs(ctx, userID, albumID, grant, items)
+}
+
+func (s *Service) batchURLs(ctx context.Context, userID, albumID, grant string, items []BatchURLItem) ([]SignedSlot, error) {
 	if len(items) == 0 || len(items) > MaxBatchURLs {
 		return nil, httpkit.NewError(contract.CodePreconditionFailed,
 			fmt.Errorf("一次需请求 1–%d 个对象", MaxBatchURLs))
@@ -87,6 +114,16 @@ func (s *Service) BatchURLs(ctx context.Context, userID string, items []BatchURL
 	ownedSet := make(map[string]bool, len(owned))
 	for _, id := range owned {
 		ownedSet[id] = true
+	}
+	// 相册视图：本册里对我可见的素材同样可以取签名地址（照片属于别的成员也一样）。
+	if albumID != "" {
+		albumIDs, err := s.albumGate.AlbumMediaAssetIDs(ctx, userID, albumID, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range albumIDs {
+			ownedSet[id] = true
+		}
 	}
 	for _, id := range ids {
 		if !ownedSet[id] {
@@ -170,6 +207,8 @@ func (s *Service) BatchURLs(ctx context.Context, userID string, items []BatchURL
 
 type batchURLsRequest struct {
 	Items []BatchURLItem `json:"items"`
+	// AlbumID 非空表示"在相册视图里取图"：要过口令闸门，素材可以不属于自己的库。
+	AlbumID string `json:"albumId"`
 }
 
 // batchURLs 处理器：POST /assets:batch-urls。
@@ -183,7 +222,16 @@ func (h *HTTP) batchURLs(w http.ResponseWriter, r *http.Request) {
 	if err := decodeBody(w, r, &req); err != nil {
 		return
 	}
-	out, err := h.svc.BatchURLs(r.Context(), p.UserID, req.Items)
+	var (
+		out []SignedSlot
+		err error
+	)
+	if req.AlbumID != "" {
+		out, err = h.svc.BatchURLsForAlbum(r.Context(), p.UserID, req.AlbumID,
+			strings.TrimSpace(r.Header.Get("X-Album-Grant")), req.Items)
+	} else {
+		out, err = h.svc.BatchURLs(r.Context(), p.UserID, req.Items)
+	}
 	if err != nil {
 		httpkit.WriteError(w, r, err)
 		return

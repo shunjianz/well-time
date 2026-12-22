@@ -12,17 +12,21 @@ import 'core/download/media_service.dart';
 import 'core/download/sodium_decrypter.dart';
 import 'core/library/api.dart';
 import 'core/library/controller.dart';
+import 'core/lock/app_lock.dart';
 import 'core/unlock/keys_api.dart';
 import 'core/unlock/unlock_session.dart';
+import 'platform/privacy_gate.dart';
 import 'ui/albums/albums_page.dart';
 import 'ui/gallery/gallery_page.dart';
+import 'ui/lock/app_lock_gate.dart';
 import 'ui/theme.dart';
 import 'ui/unlock/unlock_page.dart';
 
-/// 客户端入口（Phase 1-2）：云图库 + 回收站 + 相册容器 + 成员邀请与 AK 轮换。
+/// 客户端入口（Phase 1-4）：云图库 + 回收站 + 相册 + 成员 + 故事 + 隐私门。
 ///
 /// 启动顺序：`sodiumSumoInit()`（相册信封要 X25519 标量乘，属于 sumo API）→ 建传输与接口
-/// → 建解锁会话（初始锁定）→ 进云图库。未解锁时宫格画占位块，点任意一张都会引导去「解锁」。
+/// → 建解锁会话（初始锁定）→ 过应用锁（PIN）→ 进云图库。未解锁时宫格画占位块，
+/// 点任意一张都会引导去「解锁」。
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final sodium = await sodiumSumoInit();
@@ -63,6 +67,8 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
     api: _api,
     fetcher: HttpClientCiphertextFetcher(),
     decrypter: SodiumSlotDecrypter(widget.sodium),
+    // 相册视图取别人的素材时，签名 URL 要带相册口令令牌（§8.16.2 P1-15）。
+    grantToken: (albumId) => _albumsApi.grantToken(albumId),
   );
 
   late final LibraryController _controller = LibraryController(
@@ -87,6 +93,15 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
         CrockfordBase32.encode(widget.sodium.randombytes.buf(10)),
   );
 
+  /// 应用锁：封装落 Keychain / EncryptedSharedPreferences，外层再被硬件密钥包一层
+  /// （Secure Enclave / Keystore，StrongBox 优先）。启动、回前台、闲置 1 分钟都要 PIN。
+  late final AppLock _appLock = AppLock(
+    sodium: widget.sodium,
+    guard: const NativeHardwareKeyGuard(),
+    store: const NativeAppLockStore(),
+    autoLockAfter: const Duration(minutes: 1),
+  );
+
   /// 解锁后才建立：缩略图缓存与原图下载都要用 `LK`。
   LibraryMediaService? _media;
 
@@ -98,6 +113,8 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
 
   @override
   void dispose() {
+    // 进程退出前把 LDK 从内存里丢干净（锁状态本身已持久化在封装里）。
+    _appLock.lock();
     _session.lock();
     _media?.clear();
     _albumCrypto.clearKeyCache();
@@ -141,13 +158,16 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
       title: Brand.name,
       debugShowCheckedModeBanner: false,
       theme: buildWtTheme(),
-      home: GalleryPage(
-        controller: _controller,
-        media: _media,
-        trashApi: _api,
-        onUnlock: _openUnlock,
-        albums: _albums,
-        onOpenAlbums: _openAlbums,
+      home: AppLockGate(
+        lock: _appLock,
+        builder: (_) => GalleryPage(
+          controller: _controller,
+          media: _media,
+          trashApi: _api,
+          onUnlock: _openUnlock,
+          albums: _albums,
+          onOpenAlbums: _openAlbums,
+        ),
       ),
     );
   }

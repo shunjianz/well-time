@@ -62,17 +62,21 @@ type Deps struct {
 	PresignTTL time.Duration
 	SessionTTL time.Duration
 	PartSize   int64
+
+	// AlbumGate 是相册口令闸门；不注入时"相册视图的签名 URL"直接拒绝。
+	AlbumGate AlbumGate
 }
 
 // Service 实现上传主链。
 type Service struct {
-	pool    *pgxpool.Pool
-	q       *dbgen.Queries
-	store   objectstore.Store
-	limiter ratelimit.Limiter
-	ttl     time.Duration
-	session time.Duration
-	part    int64
+	pool      *pgxpool.Pool
+	q         *dbgen.Queries
+	store     objectstore.Store
+	limiter   ratelimit.Limiter
+	ttl       time.Duration
+	session   time.Duration
+	part      int64
+	albumGate AlbumGate
 }
 
 // NewService 构造上传服务。
@@ -81,7 +85,8 @@ func NewService(d Deps) (*Service, error) {
 		return nil, errors.New("上传服务依赖不完整")
 	}
 	s := &Service{pool: d.Pool, q: d.Queries, store: d.Store,
-		limiter: d.Limiter, ttl: d.PresignTTL, session: d.SessionTTL, part: d.PartSize}
+		limiter: d.Limiter, ttl: d.PresignTTL, session: d.SessionTTL, part: d.PartSize,
+		albumGate: d.AlbumGate}
 	if s.ttl <= 0 {
 		s.ttl = PresignTTL
 	}

@@ -38,9 +38,20 @@ class _FakeApi implements LibraryReadApi {
 
   final SignedSlot slot;
 
+  /// 最近一次取签名地址时的相册上下文（验证"相册视图带令牌"）。
+  String? lastAlbumId;
+  Map<String, String>? lastHeaders;
+
   @override
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests) async =>
-      <SignedSlot>[slot];
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  }) async {
+    lastAlbumId = albumId;
+    lastHeaders = headers;
+    return <SignedSlot>[slot];
+  }
 
   @override
   Future<LibraryPage> fetchAssets({
@@ -270,5 +281,44 @@ void main() {
       ),
       throwsA(isA<DecryptException>()),
     );
+  });
+
+  test('相册视图取图：签名 URL 带 albumId 与 X-Album-Grant', () async {
+    final container = _seal(plaintext, fk, header, chunkSize);
+    final api = _FakeApi(
+      SignedSlot(
+        assetId: '9H4M2KXQ7T3ZP8VA',
+        resourceRole: 'photo',
+        variant: 'original',
+        url: 'https://objects.example/u/x.bin',
+        ciphertextSize: container.length,
+        ciphertextSha256: _hex(sha256.convert(container).bytes),
+        header: base64.encode(header),
+        chunkSize: chunkSize,
+        alg: 'xchacha20p1305-1',
+      ),
+    );
+    final downloader = AssetDownloader(
+      api: api,
+      fetcher: _BytesFetcher(container),
+      decrypter: _RecordingDecrypter(),
+      // 相册里"我"刚解锁拿到的令牌。
+      grantToken: (albumId) => 'grant-$albumId',
+    );
+
+    await downloader.download(
+      asset: asset(),
+      libraryKey: libraryKey,
+      albumId: 'ALBUMAAAAAAAAAAA',
+    );
+    expect(api.lastAlbumId, 'ALBUMAAAAAAAAAAA');
+    expect(api.lastHeaders, <String, String>{
+      'X-Album-Grant': 'grant-ALBUMAAAAAAAAAAA',
+    });
+
+    // 云图库自己的宫格：不带相册上下文，也不带令牌。
+    await downloader.download(asset: asset(), libraryKey: libraryKey);
+    expect(api.lastAlbumId, isNull);
+    expect(api.lastHeaders, isNull);
   });
 }

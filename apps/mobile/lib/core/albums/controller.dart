@@ -17,6 +17,7 @@ import '../unlock/unlock_session.dart' show LockedException;
 import 'album_crypto.dart';
 import 'api.dart';
 import 'models.dart';
+import 'password.dart';
 
 /// 相册列表控制器。
 class AlbumsController {
@@ -333,12 +334,18 @@ class AlbumDetailController {
     required this.albumId,
     this.pageSize = 60,
     this.storyIdFactory,
+    this.passwordCrypto,
   });
 
   final AlbumsApi api;
   final AlbumCrypto crypto;
   final String albumId;
   final int pageSize;
+
+  /// 口令的密码学部分（Argon2id + HMAC + 封装 AK）。
+  ///
+  /// 只读宿主（分享预览等）可以不注入：那时口令相册直接显示"需要口令"，不给输入框。
+  final AlbumPasswordCrypto? passwordCrypto;
 
   /// 客户端生成 storyId（§7.1）；没注入时（只读页面）建故事按钮直接置灰。
   final String Function()? storyIdFactory;
@@ -349,6 +356,12 @@ class AlbumDetailController {
   bool _loadingMore = false;
   String? _error;
   String _name = '';
+
+  /// 口令元信息（服务端只有 KDF 参数与密文信封）。
+  AlbumPasswordInfo? _password;
+  bool _passwordRequired = false;
+  String? _passwordError;
+  int _passwordCooling = 0;
 
   /// 我的信封：epoch → wrappedAk（每代一条，老条目用旧 epoch 的那条）。
   final Map<int, String> _envelopes = <int, String>{};
@@ -376,6 +389,18 @@ class AlbumDetailController {
   String? get error => _error;
   bool get isEmpty => _page.items.isEmpty && !_loading;
 
+  /// 口令元信息（还没拉过时为 null）。
+  AlbumPasswordInfo? get password => _password;
+
+  /// 这个相册设了口令、且手上的令牌缺失或已过期：界面要弹口令框。
+  bool get passwordRequired => _passwordRequired;
+
+  /// 口令相关的提示（错口令、冷却、KDF 失败等）。
+  String? get passwordError => _passwordError;
+
+  /// 限流剩余秒数（服务端按次数递增，界面只做倒计时提示）。
+  int get passwordCoolingSeconds => _passwordCooling;
+
   /// 首屏：详情 + 我的信封 + 第一页条目。
   Future<void> loadFirst() async {
     if (_loading) return;
@@ -388,7 +413,11 @@ class AlbumDetailController {
       await _loadEnvelopes();
       _page = await api.items(albumId, limit: pageSize);
     } on ApiException catch (e) {
-      _error = describe(e);
+      if (_isPasswordGate(e)) {
+        await _enterPasswordGate();
+      } else {
+        _error = describe(e);
+      }
     } finally {
       _loading = false;
       _notify();
@@ -463,7 +492,12 @@ class AlbumDetailController {
         hasMore: next.hasMore,
       );
     } on ApiException catch (e) {
-      _error = describe(e);
+      // 翻页时令牌过期（30 分钟到点）：回到口令门，重新输一次就继续。
+      if (_isPasswordGate(e)) {
+        await _enterPasswordGate();
+      } else {
+        _error = describe(e);
+      }
     } finally {
       _loadingMore = false;
       _notify();
@@ -507,6 +541,175 @@ class AlbumDetailController {
       _notify();
       return false;
     }
+  }
+
+  // ---- 访问口令（§8.16.2 P1-5 / P1-15）----
+
+  /// 口令闸门：服务端用 `ALBUM_PASSWORD_REQUIRED` 表示"缺令牌或令牌过期"。
+  bool _isPasswordGate(ApiException e) => e.code == 'ALBUM_PASSWORD_REQUIRED';
+
+  /// 进入口令门：把普通错误清掉，拉一次元信息（KDF 参数 + 密文信封）。
+  Future<void> _enterPasswordGate() async {
+    _passwordRequired = true;
+    _error = null;
+    _storiesError = null;
+    if (_password == null) {
+      await _loadPasswordInfo();
+    }
+  }
+
+  /// 拉口令元信息；界面在打开口令框前也会主动调一次（校正"已被别人改过"）。
+  Future<void> loadPasswordInfo() async {
+    await _loadPasswordInfo();
+    _notify();
+  }
+
+  Future<void> _loadPasswordInfo() async {
+    try {
+      _password = await api.passwordInfo(albumId);
+      if (!_password!.enabled) _passwordRequired = false;
+    } on ApiException catch (e) {
+      _passwordError = describe(e);
+    }
+  }
+
+  /// 用口令换一次性令牌（TTL 30 分钟，绑 userId + albumId）。
+  ///
+  /// 口令本身不出设备：这里只把 `verifier` 发给服务端；`AK` 仍在本地解出来直接用。
+  Future<bool> unlockWithPassword(String password) async {
+    final pwCrypto = passwordCrypto;
+    if (pwCrypto == null) {
+      _passwordError = '这个页面不能输入口令';
+      _notify();
+      return false;
+    }
+    if (_password == null) {
+      await _loadPasswordInfo();
+    }
+    final info = _password;
+    if (info == null || !info.enabled) {
+      _passwordError = '这个相册还没有设置口令';
+      _notify();
+      return false;
+    }
+    final derived = pwCrypto.deriveForUnlock(
+      albumId: albumId,
+      password: password,
+      info: info,
+    );
+    try {
+      await api.unlockPassword(albumId, derived.verifier);
+    } on ApiException catch (e) {
+      _passwordCooling = _retryAfter(e);
+      _passwordError = describe(e);
+      _notify();
+      return false;
+    }
+    _passwordRequired = false;
+    _passwordError = null;
+    _passwordCooling = 0;
+    _notify();
+    // 拿到令牌后按正常路径重拉：条目与故事都会自动带上 `X-Album-Grant`。
+    await loadFirst();
+    await loadTimeline();
+    return true;
+  }
+
+  /// 设置 / 修改口令（仅所有者）。
+  ///
+  /// 改口令不动 `AK`，只重封一条口令信封；`access_mode` 切到 `members_and_password`，
+  /// 所有旧令牌作废——所以设完立刻用同一口令给自己换一张新令牌。
+  Future<bool> setPassword(String password) async {
+    final pwCrypto = passwordCrypto;
+    final album = _album;
+    if (pwCrypto == null || album == null) {
+      _passwordError = '先刷新一下相册再设置口令';
+      _notify();
+      return false;
+    }
+    final problem = validateAlbumPassword(password);
+    if (problem != null) {
+      _passwordError = problem;
+      _notify();
+      return false;
+    }
+    final wrapped = album.akWrapped;
+    if (wrapped == null || wrapped.isEmpty) {
+      _passwordError = '解锁后才能设置相册口令';
+      _notify();
+      return false;
+    }
+    Uint8List ak;
+    try {
+      ak = crypto.openAlbumKey(
+        albumId: albumId,
+        epoch: album.keyEpoch,
+        akWrappedBase64: wrapped,
+      );
+    } on LockedException {
+      _passwordError = '解锁后才能设置相册口令';
+      _notify();
+      return false;
+    } on DecryptException catch (e) {
+      _passwordError = e.message;
+      _notify();
+      return false;
+    }
+    final payload = pwCrypto.buildPayload(
+      albumId: albumId,
+      epoch: album.keyEpoch,
+      password: password,
+      ak: ak,
+      kdf: const AlbumPasswordKdf(),
+    );
+    try {
+      _password = await api.setPassword(albumId, payload);
+    } on ApiException catch (e) {
+      _passwordError = describe(e);
+      _notify();
+      return false;
+    }
+    try {
+      await api.unlockPassword(albumId, payload.verifier);
+      _passwordRequired = false;
+      _passwordError = null;
+    } on ApiException catch (e) {
+      // 设置成功但自动解锁失败（极少见）：留着密码门，让用户再输一次即可。
+      _passwordError = describe(e);
+    }
+    _notify();
+    await loadFirst();
+    await loadTimeline();
+    return true;
+  }
+
+  /// 关闭口令（仅所有者）：之后成员直接可看，已经发出去的令牌一并作废。
+  Future<bool> disablePassword() async {
+    try {
+      await api.disablePassword(albumId);
+    } on ApiException catch (e) {
+      _passwordError = describe(e);
+      _notify();
+      return false;
+    }
+    _password = AlbumPasswordInfo(
+      enabled: false,
+      keyEpoch: _album?.keyEpoch ?? 1,
+    );
+    _passwordRequired = false;
+    _passwordError = null;
+    _passwordCooling = 0;
+    _notify();
+    await loadFirst();
+    await loadTimeline();
+    return true;
+  }
+
+  /// 服务端把冷却秒数放在 `details.retryAfterSeconds` 里。
+  int _retryAfter(ApiException e) {
+    final raw = e.details['retryAfterSeconds'];
+    if (raw is num) return raw.toInt();
+    return 0;
   }
 
   // ---- 故事与时间线（§8.0.2）----
@@ -554,7 +757,11 @@ class AlbumDetailController {
       _storiesHasMore = page.hasMore;
       _loose = results[1] as AlbumItemsPage;
     } on ApiException catch (e) {
-      _storiesError = describe(e);
+      if (_isPasswordGate(e)) {
+        await _enterPasswordGate();
+      } else {
+        _storiesError = describe(e);
+      }
     } finally {
       _storiesLoading = false;
       _notify();
@@ -610,7 +817,11 @@ class AlbumDetailController {
         hasMore: next.hasMore,
       );
     } on ApiException catch (e) {
-      _error = describe(e);
+      if (_isPasswordGate(e)) {
+        await _enterPasswordGate();
+      } else {
+        _error = describe(e);
+      }
     } finally {
       _looseLoadingMore = false;
       _notify();
@@ -850,6 +1061,12 @@ String describe(ApiException e) {
       return '相册的钥匙变了，请刷新后再试';
     case 'ALBUM_KEY_PENDING':
       return '这把钥匙还没配好，稍等一下';
+    case 'ALBUM_PASSWORD_REQUIRED':
+      return '这个相册需要访问口令';
+    case 'ALBUM_PASSWORD_WRONG':
+      return '口令不对，再试一次';
+    case 'ALBUM_PASSWORD_LOCKED':
+      return '口令试错太多次，等一会儿再试';
     case 'ASSET_NOT_IN_LIBRARY':
       return '这些照片已经不在你的云图库里';
     case 'RATE_LIMITED':

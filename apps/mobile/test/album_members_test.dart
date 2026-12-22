@@ -9,6 +9,7 @@ import 'package:weiweishiguang/core/albums/album_crypto.dart';
 import 'package:weiweishiguang/core/albums/api.dart';
 import 'package:weiweishiguang/core/albums/controller.dart';
 import 'package:weiweishiguang/core/albums/models.dart';
+import 'package:weiweishiguang/core/albums/password.dart';
 import 'package:weiweishiguang/core/crypto/envelope_aad.dart';
 import 'package:weiweishiguang/core/crypto/kdf.dart';
 import 'package:weiweishiguang/core/crypto/mk_unseal.dart';
@@ -554,6 +555,27 @@ class _FakeAlbumsApi implements AlbumsApi {
     String? storyId,
     required List<String> assetIds,
   }) async => assetIds.length;
+
+  // 口令不在本文件覆盖范围内：给最小实现，保持接口可编译。
+  @override
+  Future<AlbumPasswordInfo> passwordInfo(String albumId) async =>
+      const AlbumPasswordInfo(enabled: false, keyEpoch: 1);
+
+  @override
+  Future<AlbumPasswordInfo> setPassword(
+    String albumId,
+    AlbumPasswordPayload payload,
+  ) async => throw UnimplementedError('本用例不设口令');
+
+  @override
+  Future<void> disablePassword(String albumId) async {}
+
+  @override
+  Future<AlbumGrant> unlockPassword(String albumId, String verifier) async =>
+      throw UnimplementedError('本用例不解锁');
+
+  @override
+  bool hasGrant(String albumId) => false;
 
   @override
   Future<int> addItems(String albumId, List<AlbumItemRequest> items) async =>

@@ -138,13 +138,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	uploadSvc, err := upload.NewService(upload.Deps{
-		Pool: pool, Queries: queries, Store: objectStore, Limiter: limiter,
+	// 相册先于上传构造：签名 URL 的相册口令闸门由相册服务实现（§8.16.2 P1-15）。
+	albumsSvc, err := albums.NewService(albums.Deps{
+		Pool: pool, Queries: queries, PhoneKey: phoneKey,
+		Limiter: limiter, AuditPepper: ipPepper,
 	})
 	if err != nil {
 		return err
 	}
-	albumsSvc, err := albums.NewService(albums.Deps{Pool: pool, Queries: queries, PhoneKey: phoneKey})
+	uploadSvc, err := upload.NewService(upload.Deps{
+		Pool: pool, Queries: queries, Store: objectStore, Limiter: limiter,
+		AlbumGate: albumsSvc,
+	})
 	if err != nil {
 		return err
 	}

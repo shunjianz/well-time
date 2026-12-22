@@ -52,6 +52,13 @@ class EnvelopeAad {
   static Uint8List storyTitle(String albumId, String storyId, int epoch) =>
       _build('story-title', [albumId, storyId, '$epoch']);
 
+  /// 应用锁封装：`lock\0userId`（换账号解不开旧封装，§8.13.5）。
+  static Uint8List appLock(String userId) => _build('lock', [userId]);
+
+  /// 相册口令信封：`album-password\0albumId\0epoch`（信封不能被搬到别的册子或纪元）。
+  static Uint8List albumPassword(String albumId, int epoch) =>
+      _build('album-password', [albumId, '$epoch']);
+
   /// `link\x00<linkId>\x00<assetId>\x00<variant>`
   static Uint8List shareLinkItem(String linkId, String assetId, String variant) =>
       _build('link', [linkId, assetId, variant]);

@@ -74,20 +74,29 @@ class AssetDownloader {
     required this.api,
     required this.fetcher,
     required this.decrypter,
+    this.grantToken,
   });
 
   final LibraryReadApi api;
   final CiphertextFetcher fetcher;
   final SlotDecrypter decrypter;
 
+  /// 取相册口令令牌（相册视图取图时放进 `X-Album-Grant`）。
+  ///
+  /// 云图库自己的素材不需要；共享相册里别人的素材必须带，否则服务端回
+  /// `ALBUM_PASSWORD_REQUIRED`（§8.16.2 P1-15）。
+  final String? Function(String albumId)? grantToken;
+
   /// 下载并解密一个槽位。
   ///
+  /// [albumId] 非空表示"从相册视图取图"：签名 URL 会带相册上下文与口令令牌。
   /// [expectedPlaintextSha256] 来自本地索引里那张原文件的 BLAKE3/SHA-256 记录；
   /// 传了就必须一致，否则按"校验不通过"处理，绝不把可疑内容交给播放器。
   Future<DownloadedAsset> download({
     required LibraryAsset asset,
     Uint8List? libraryKey,
     Uint8List? fileKey,
+    String? albumId,
     String resourceRole = 'photo',
     String variant = 'original',
     Uint8List? expectedPlaintextSha256,
@@ -95,13 +104,20 @@ class AssetDownloader {
     if (libraryKey == null && fileKey == null) {
       throw const DecryptException('缺少解密钥匙');
     }
-    final slots = await api.fetchSlots(<SlotRequest>[
-      SlotRequest(
-        assetId: asset.assetId,
-        resourceRole: resourceRole,
-        variant: variant,
-      ),
-    ]);
+    final token = albumId == null ? null : grantToken?.call(albumId);
+    final slots = await api.fetchSlots(
+      <SlotRequest>[
+        SlotRequest(
+          assetId: asset.assetId,
+          resourceRole: resourceRole,
+          variant: variant,
+        ),
+      ],
+      albumId: albumId,
+      headers: token == null || token.isEmpty
+          ? null
+          : <String, String>{'X-Album-Grant': token},
+    );
     if (slots.isEmpty) {
       throw DecryptException('没有取到 ${asset.assetId} 的下载地址');
     }

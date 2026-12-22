@@ -452,7 +452,11 @@ class _FakeApi implements LibraryReadApi {
   int slotCalls = 0;
 
   @override
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests) async {
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  }) async {
     slotCalls++;
     final out = <SignedSlot>[];
     for (final request in requests) {

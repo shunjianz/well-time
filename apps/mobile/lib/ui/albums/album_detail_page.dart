@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 
 import '../../core/albums/controller.dart';
 import '../../core/albums/models.dart';
+import '../../core/albums/password.dart';
 import '../../core/download/media_service.dart';
 import '../../core/library/models.dart';
 import '../gallery/asset_tile.dart';
 import '../theme.dart';
+import 'album_password_sheet.dart';
 import 'album_story_page.dart';
 import 'members_page.dart';
 import 'story_edit_sheet.dart';
@@ -36,12 +38,20 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     crypto: widget.controller.crypto,
     albumId: widget.album.albumId,
     storyIdFactory: widget.controller.albumIdFactory,
+    // 口令的 Argon2id / HMAC 与 AK 信封都用同一份 libsodium。
+    passwordCrypto: AlbumPasswordCrypto(
+      sodium: widget.controller.crypto.sodium,
+    ),
   );
   final ScrollController _scroll = ScrollController();
 
   /// 多选（移出相册）。
   bool _selecting = false;
   final Set<String> _selected = <String>{};
+
+  /// 口令框是否已自动弹过（避免失败后每次刷新都弹一遍）。
+  bool _askedPassword = false;
+  bool _askingPassword = false;
 
   /// 视图：时间线（故事 + 散片）或宫格（整册）。
   bool _timeline = true;
@@ -56,6 +66,8 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _detail.loadFirst();
       _detail.loadTimeline();
+      // 所有者要知道"现在有没有口令"，才能把入口画成"设置"还是"已开启"。
+      if (_album.isOwner) _detail.loadPasswordInfo();
     });
   }
 
@@ -67,7 +79,53 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
   }
 
   void _onChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {});
+    _maybeAskPassword();
+  }
+
+  /// 服务端要求口令时自动弹一次输入框（过期与首次进入都走这里）。
+  void _maybeAskPassword() {
+    if (!_detail.passwordRequired || _askingPassword || _askedPassword) return;
+    _askedPassword = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) {
+        _askingPassword = false;
+        return;
+      }
+      await _askPassword();
+    });
+  }
+
+  Future<void> _askPassword() async {
+    if (_askingPassword) return;
+    _askingPassword = true;
+    final ok = await showAlbumPasswordUnlockSheet(context, _detail);
+    _askingPassword = false;
+    if (!mounted) return;
+    if (ok) {
+      // 重新拿到令牌：下次过期还能再自动弹一次。
+      _askedPassword = false;
+      // 之前因 401 取图失败的照片会被负缓存，清一次让它们重试。
+      widget.media?.clear();
+      setState(() {});
+    }
+  }
+
+  /// 所有者：设置 / 修改 / 关闭访问口令。
+  Future<void> _openPasswordSettings() async {
+    final changed = await showAlbumPasswordSettingsSheet(context, _detail);
+    if (!mounted) return;
+    if (!changed) return;
+    _askedPassword = false;
+    // 设/清口令后令牌与取图结果都变了，清一次缩略图缓存。
+    widget.media?.clear();
+    setState(() {});
+    _toast(
+      _detail.password?.enabled == true
+          ? '访问口令已开启：你和成员都要输一次，30 分钟内有效'
+          : '访问口令已关闭，成员直接可看',
+    );
   }
 
   void _onScroll() {
@@ -122,6 +180,19 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
             ),
           if (_album.isOwner && !_album.isTrashed)
             IconButton(
+              tooltip: (_detail.password?.enabled ?? false)
+                  ? '访问口令已开启'
+                  : '设置访问口令',
+              onPressed: _openPasswordSettings,
+              icon: Icon(
+                (_detail.password?.enabled ?? false)
+                    ? Icons.lock_outline
+                    : Icons.lock_open_outlined,
+                size: 20,
+              ),
+            ),
+          if (_album.isOwner && !_album.isTrashed)
+            IconButton(
               tooltip: '删除相册',
               onPressed: _selecting ? null : _trashAlbum,
               icon: const Icon(Icons.delete_outline, size: 20),
@@ -146,7 +217,9 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
           children: <Widget>[
             _header(),
             Expanded(
-              child: _album.isTrashed || !_timeline
+              child: _detail.passwordRequired
+                  ? _passwordGate()
+                  : _album.isTrashed || !_timeline
                   ? _buildBody()
                   : _timelineBody(),
             ),
@@ -175,6 +248,8 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
             child: Text(
               _album.isTrashed
                   ? '在回收站里 · ${_album.countdownLabel}'
+                  : (_detail.password?.enabled ?? false)
+                  ? '已设访问口令 · 解开后 30 分钟有效'
                   : '相册只做归组，删册不会删照片',
               style: TextStyle(
                 fontSize: 11.5,
@@ -198,6 +273,53 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  /// 口令门：没令牌或 30 分钟过期时挡住内容，输入正确才放行。
+  Widget _passwordGate() {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            const Icon(Icons.lock_outline, size: 28, color: WtColors.ink2),
+            const SizedBox(height: 14),
+            const Text(
+              '这个相册设了访问口令',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+                color: WtColors.ink,
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              '输入后 30 分钟内都能看；过期再输一次就好。',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: WtColors.ink3,
+                height: 1.7,
+              ),
+            ),
+            const SizedBox(height: 18),
+            FilledButton(
+              onPressed: _askPassword,
+              style: FilledButton.styleFrom(
+                backgroundColor: WtColors.ink,
+                foregroundColor: WtColors.paper,
+                minimumSize: const Size(160, 44),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: WtRadius.chip,
+                ),
+              ),
+              child: const Text('输入口令', style: TextStyle(fontSize: 13.5)),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -422,6 +544,7 @@ class _AlbumDetailPageState extends State<AlbumDetailPage> {
               asset: _asAsset(entry),
               media: widget.media,
               fileKey: _detail.fkOf(entry),
+              albumId: _album.albumId,
               selectionMode: _selecting,
               selected: _selected.contains(entry.assetId),
               onTap: () {

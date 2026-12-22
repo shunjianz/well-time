@@ -16,13 +16,28 @@ import 'models.dart';
 /// 不需要真网络，也不需要 Flutter 引擎。
 abstract class ApiTransport {
   /// GET 一个业务路径，返回外壳里的 `data`（对象或数组）。
-  Future<Object?> get(String path, {Map<String, String>? query});
+  Future<Object?> get(
+    String path, {
+    Map<String, String>? query,
+    Map<String, String>? headers,
+  });
 
   /// POST JSON，返回外壳里的 `data`。
-  Future<Object?> post(String path, {required Object body});
+  Future<Object?> post(
+    String path, {
+    required Object body,
+    Map<String, String>? headers,
+  });
 
   /// PATCH JSON，返回外壳里的 `data`（改权限等局部更新）。
   Future<Object?> patch(String path, {required Object body});
+
+  /// PUT JSON，返回外壳里的 `data`（整体替换，例如设置相册口令）。
+  Future<Object?> put(
+    String path, {
+    required Object body,
+    Map<String, String>? headers,
+  });
 
   /// DELETE，返回外壳里的 `data`（删故事等"解散分组"操作）。
   Future<Object?> delete(String path);
@@ -35,6 +50,7 @@ class ApiException implements Exception {
     this.message, {
     this.retryable = false,
     this.statusCode,
+    this.details = const <String, Object?>{},
   });
 
   /// 契约错误码，例如 `QUOTA_EXCEEDED`。
@@ -48,6 +64,9 @@ class ApiException implements Exception {
 
   /// HTTP 状态码。
   final int? statusCode;
+
+  /// 错误附加信息（例如口令限流的 `retryAfterSeconds`）。
+  final Map<String, Object?> details;
 
   @override
   String toString() => 'ApiException($code, $message)';
@@ -75,16 +94,29 @@ class IoApiTransport implements ApiTransport {
   final HttpClient _client;
 
   @override
-  Future<Object?> get(String path, {Map<String, String>? query}) =>
-      _send('GET', path, query: query);
+  Future<Object?> get(
+    String path, {
+    Map<String, String>? query,
+    Map<String, String>? headers,
+  }) => _send('GET', path, query: query, headers: headers);
 
   @override
-  Future<Object?> post(String path, {required Object body}) =>
-      _send('POST', path, body: body);
+  Future<Object?> post(
+    String path, {
+    required Object body,
+    Map<String, String>? headers,
+  }) => _send('POST', path, body: body, headers: headers);
 
   @override
   Future<Object?> patch(String path, {required Object body}) =>
       _send('PATCH', path, body: body);
+
+  @override
+  Future<Object?> put(
+    String path, {
+    required Object body,
+    Map<String, String>? headers,
+  }) => _send('PUT', path, body: body, headers: headers);
 
   @override
   Future<Object?> delete(String path) => _send('DELETE', path);
@@ -94,6 +126,7 @@ class IoApiTransport implements ApiTransport {
     String path, {
     Map<String, String>? query,
     Object? body,
+    Map<String, String>? headers,
   }) async {
     // 相对路径直接拼在 baseUrl 后面：resolve 会把 `/library/...` 当成根路径，丢掉 /v1。
     final raw = '$baseUrl$path';
@@ -106,6 +139,9 @@ class IoApiTransport implements ApiTransport {
     final token = await tokens.accessToken();
     if (token != null && token.isNotEmpty) {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $token');
+    }
+    if (headers != null) {
+      headers.forEach((key, value) => request.headers.set(key, value));
     }
     if (body != null) {
       request.headers.contentType = ContentType.json;
@@ -131,11 +167,15 @@ class IoApiTransport implements ApiTransport {
     }
     final error = envelope['error'];
     if (error is Map<String, Object?>) {
+      final details = error['details'];
       throw ApiException(
         error['code'] is String ? error['code']! as String : 'INTERNAL',
         error['message'] is String ? error['message']! as String : '请求失败',
         retryable: error['retryable'] == true,
         statusCode: status,
+        details: details is Map<String, Object?>
+            ? details
+            : const <String, Object?>{},
       );
     }
     throw ApiException('INTERNAL', '请求失败（HTTP $status）', statusCode: status);
@@ -176,7 +216,14 @@ abstract class LibraryReadApi {
   Future<ChangeBatch> fetchChanges({int? since, int limit = 500});
 
   /// 批量取签名地址（≤50）。
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests);
+  ///
+  /// [albumId] 非空表示"从相册视图取图"：服务端会额外校验这本相册里的口令令牌，
+  /// 并且允许取**不属于自己云图库**的成员素材（§8.16.2 P1-15）。
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  });
 }
 
 /// 回收站能力（§8.10）：删除 / 恢复 / 清空 / 列表。
@@ -241,7 +288,11 @@ class LibraryApi implements LibraryReadApi, LibraryTrashApi {
   }
 
   @override
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests) async {
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  }) async {
     if (requests.isEmpty) return const <SignedSlot>[];
     if (requests.length > 50) {
       throw ArgumentError('一次最多请求 50 个槽位，实际 ${requests.length}');
@@ -249,8 +300,10 @@ class LibraryApi implements LibraryReadApi, LibraryTrashApi {
     final data = await transport.post(
       'assets:batch-urls',
       body: <String, Object?>{
+        if (albumId != null && albumId.isNotEmpty) 'albumId': albumId,
         'items': requests.map((r) => r.toJson()).toList(growable: false),
       },
+      headers: headers,
     );
     final raw = _asMap(data)['items'];
     if (raw is! List) return const <SignedSlot>[];

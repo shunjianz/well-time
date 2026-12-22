@@ -220,8 +220,11 @@ class _FakeLibraryApi implements LibraryReadApi, LibraryTrashApi {
       );
 
   @override
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests) async =>
-      const <SignedSlot>[];
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  }) async => const <SignedSlot>[];
 
   @override
   Future<MutateResult> trashAssets(List<String> assetIds) async {

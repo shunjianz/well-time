@@ -20,6 +20,7 @@ class AssetTile extends StatefulWidget {
     required this.onTap,
     required this.onLongPress,
     this.fileKey,
+    this.albumId,
   });
 
   final LibraryAsset asset;
@@ -29,6 +30,9 @@ class AssetTile extends StatefulWidget {
 
   /// 共享相册条目的素材钥匙（用 AK 解开 `wrappedFk` 得到）；为空则按本人库钥匙取。
   final Uint8List? fileKey;
+
+  /// 相册视图的上下文：签名 URL 要带上相册口令令牌，才能取别人的素材。
+  final String? albumId;
 
   /// 是否处于多选模式（显示选择圈）。
   final bool selectionMode;
@@ -43,6 +47,9 @@ class AssetTile extends StatefulWidget {
 class _AssetTileState extends State<AssetTile> {
   Future<Uint8List?>? _thumb;
 
+  /// 取图时媒体服务的代数；缓存被清过就重新取（负缓存也要失效）。
+  int _generation = 0;
+
   @override
   void initState() {
     super.initState();
@@ -54,16 +61,23 @@ class _AssetTileState extends State<AssetTile> {
     super.didUpdateWidget(oldWidget);
     // 解锁状态变化后 media 实例会换新（缓存也换了），此时重新取一次。
     if (oldWidget.media != widget.media ||
-        oldWidget.asset.assetId != widget.asset.assetId) {
+        oldWidget.asset.assetId != widget.asset.assetId ||
+        oldWidget.albumId != widget.albumId ||
+        _generation != (widget.media?.generation ?? 0)) {
       _load();
     }
   }
 
   void _load() {
     final media = widget.media;
+    _generation = media?.generation ?? 0;
     _thumb = media == null
         ? null
-        : media.thumbnail(widget.asset, fileKey: widget.fileKey);
+        : media.thumbnail(
+            widget.asset,
+            fileKey: widget.fileKey,
+            albumId: widget.albumId,
+          );
   }
 
   @override

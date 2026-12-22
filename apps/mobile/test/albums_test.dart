@@ -8,11 +8,13 @@ import 'package:weiweishiguang/core/albums/album_crypto.dart';
 import 'package:weiweishiguang/core/albums/api.dart';
 import 'package:weiweishiguang/core/albums/controller.dart';
 import 'package:weiweishiguang/core/albums/models.dart';
+import 'package:weiweishiguang/core/albums/password.dart';
 import 'package:weiweishiguang/core/crypto/envelope_aad.dart';
 import 'package:weiweishiguang/core/crypto/kdf.dart';
 import 'package:weiweishiguang/core/crypto/mk_unseal.dart';
 import 'package:weiweishiguang/core/download/downloader.dart'
     show DecryptException;
+import 'package:weiweishiguang/core/library/api.dart' show ApiException;
 import 'package:weiweishiguang/core/unlock/unlock_session.dart';
 
 /// 相册容器与引用（Phase 1-1）。
@@ -365,6 +367,70 @@ void main() {
     expect(await controller.deleteStory(story), 0);
     expect(controller.stories, isEmpty, reason: '删故事后时间线里不应再有它');
   });
+
+  test('访问口令：成员也需口令 → 30 分钟内可看 → 过期重输 → 关闭后直接可看', () async {
+    const albumId = 'ALBUMSEEDAAAAAAA';
+    const password = 'weiwei-time';
+    final api = _FakeAlbumsApi();
+    // 设口令要用当前 epoch 的 AK 封一条信封，所以先给假相册补上真实的 AK 信封。
+    final material = crypto.createAlbumKeys(albumId: albumId, name: '秋天');
+    api.seedAlbumKey(albumId, material.akWrapped);
+
+    final detail = AlbumDetailController(
+      api: api,
+      crypto: crypto,
+      albumId: albumId,
+      passwordCrypto: AlbumPasswordCrypto(sodium: sodium),
+    );
+
+    // 没设口令：不受影响，直接可读。
+    await detail.loadFirst();
+    expect(detail.passwordRequired, isFalse);
+    expect(detail.error, isNull);
+
+    // 所有者设口令：服务端只收密文（KDF 参数 + verifier + 封好的 AK）。
+    expect(await detail.setPassword(password), isTrue);
+    expect(detail.password!.enabled, isTrue);
+    expect(detail.password!.kdfMem, 32768);
+    expect(api.passwordVerifier, isNotNull);
+    expect(api.hasGrant(albumId), isTrue, reason: '设完立刻给自己换一张令牌');
+
+    // 成员侧：没有令牌就一律 `ALBUM_PASSWORD_REQUIRED`（宫格与故事都挡）。
+    api.grants.clear();
+    await detail.loadFirst();
+    expect(detail.passwordRequired, isTrue);
+    expect(detail.error, isNull, reason: '口令门不是"加载失败"');
+
+    // 错口令：前两次只提示，第三次进冷却（服务端 429 + retryAfterSeconds）。
+    expect(await detail.unlockWithPassword('wrong-one'), isFalse);
+    expect(detail.passwordError, contains('口令不对'));
+    expect(detail.passwordCoolingSeconds, 0);
+    expect(await detail.unlockWithPassword('wrong-two'), isFalse);
+    expect(await detail.unlockWithPassword('wrong-three'), isFalse);
+    expect(detail.passwordCoolingSeconds, 60);
+    expect(detail.passwordError, contains('太多次'));
+
+    // 正确口令：拿到 30 分钟令牌，读接口自动带 `X-Album-Grant`。
+    expect(await detail.unlockWithPassword(password), isTrue);
+    expect(detail.passwordRequired, isFalse);
+    expect(api.hasGrant(albumId), isTrue);
+    expect(detail.error, isNull);
+
+    // 令牌过期（服务端会在 30 分钟后返回同样的错误码）：重新输一次。
+    api.grants.clear();
+    await detail.loadFirst();
+    expect(detail.passwordRequired, isTrue);
+    expect(await detail.unlockWithPassword(password), isTrue);
+    expect(detail.passwordRequired, isFalse);
+
+    // 所有者关闭口令：成员直接可看，且本地令牌一并清掉。
+    expect(await detail.disablePassword(), isTrue);
+    expect(detail.password!.enabled, isFalse);
+    expect(api.hasGrant(albumId), isFalse);
+    await detail.loadFirst();
+    expect(detail.passwordRequired, isFalse);
+    expect(detail.error, isNull);
+  });
 }
 
 /// 假相册接口：内存里维护一个相册。
@@ -431,7 +497,10 @@ class _FakeAlbumsApi implements AlbumsApi {
     bool groupByDay = true,
     String scope = 'all',
     String? storyId,
-  }) async => const AlbumItemsPage();
+  }) async {
+    _requireGrant(albumId);
+    return const AlbumItemsPage();
+  }
 
   @override
   Future<int> addItems(String albumId, List<AlbumItemRequest> items) async =>
@@ -566,10 +635,13 @@ class _FakeAlbumsApi implements AlbumsApi {
     String albumId, {
     String? cursor,
     int limit = 20,
-  }) async => AlbumStoriesPage(
-    stories: List<AlbumStory>.unmodifiable(storyStore),
-    totalCount: storyStore.length,
-  );
+  }) async {
+    _requireGrant(albumId);
+    return AlbumStoriesPage(
+      stories: List<AlbumStory>.unmodifiable(storyStore),
+      totalCount: storyStore.length,
+    );
+  }
 
   @override
   Future<AlbumStory> createStory(
@@ -644,6 +716,125 @@ class _FakeAlbumsApi implements AlbumsApi {
     lastAssignAssetIds = assetIds;
     return assetIds.length;
   }
+
+  // ---- 口令（Phase 1-4）----
+
+  AlbumPasswordInfo passwordState = const AlbumPasswordInfo(
+    enabled: false,
+    keyEpoch: 1,
+  );
+  final Map<String, AlbumGrant> grants = <String, AlbumGrant>{};
+  int passwordUnlockCalls = 0;
+
+  /// 设置口令时记下的 verifier；非空时解锁必须与它一致。
+  String? passwordVerifier;
+  int passwordWrongAttempts = 0;
+
+  /// 读接口是否真的按口令挡（关掉后模拟"无口令相册不受影响"）。
+  bool gatePassword = true;
+
+  /// 给相册补一条 AK 信封（设口令要拿 AK 去封）。
+  void seedAlbumKey(String albumId, String akWrapped) {
+    final index = _albums.indexWhere((a) => a.albumId == albumId);
+    final old = _albums[index];
+    _albums[index] = Album(
+      albumId: old.albumId,
+      nameCt: old.nameCt,
+      nameAlg: old.nameAlg,
+      keyEpoch: old.keyEpoch,
+      role: old.role,
+      itemCount: old.itemCount,
+      memberCount: old.memberCount,
+      state: old.state,
+      akWrapped: akWrapped,
+    );
+  }
+
+  /// 口令相册的读接口：没有令牌就是 `ALBUM_PASSWORD_REQUIRED`。
+  void _requireGrant(String albumId) {
+    if (!gatePassword || !passwordState.enabled) return;
+    if (hasGrant(albumId)) return;
+    throw const ApiException(
+      'ALBUM_PASSWORD_REQUIRED',
+      '这个相册需要访问口令',
+      statusCode: 401,
+    );
+  }
+
+  @override
+  Future<AlbumPasswordInfo> passwordInfo(String albumId) async => passwordState;
+
+  @override
+  Future<AlbumPasswordInfo> setPassword(
+    String albumId,
+    AlbumPasswordPayload payload,
+  ) async {
+    passwordVerifier = payload.verifier;
+    passwordWrongAttempts = 0;
+    grants.clear();
+    passwordState = AlbumPasswordInfo(
+      enabled: true,
+      keyEpoch: payload.epoch,
+      kdfAlg: payload.kdfAlg,
+      kdfSalt: payload.kdfSalt,
+      kdfMem: payload.kdfMem,
+      kdfOps: payload.kdfOps,
+      kdfPar: payload.kdfPar,
+      alg: payload.alg,
+      envelopes: <AlbumPasswordEnvelope>[
+        AlbumPasswordEnvelope(
+          epoch: payload.epoch,
+          wrappedAk: payload.wrappedAk,
+          alg: payload.alg,
+        ),
+      ],
+    );
+    return passwordState;
+  }
+
+  @override
+  Future<void> disablePassword(String albumId) async {
+    passwordState = AlbumPasswordInfo(
+      enabled: false,
+      keyEpoch: passwordState.keyEpoch,
+    );
+    passwordVerifier = null;
+    grants.remove(albumId);
+  }
+
+  @override
+  Future<AlbumGrant> unlockPassword(String albumId, String verifier) async {
+    passwordUnlockCalls++;
+    final expected = passwordVerifier;
+    if (expected != null && verifier != expected) {
+      passwordWrongAttempts++;
+      if (passwordWrongAttempts >= 3) {
+        throw const ApiException(
+          'ALBUM_PASSWORD_LOCKED',
+          '口令试错太多次',
+          retryable: true,
+          statusCode: 429,
+          details: <String, Object?>{'retryAfterSeconds': 60},
+        );
+      }
+      throw const ApiException(
+        'ALBUM_PASSWORD_WRONG',
+        '口令不对',
+        statusCode: 422,
+      );
+    }
+    passwordWrongAttempts = 0;
+    final grant = AlbumGrant(
+      grantToken: 'grant-$albumId',
+      expiresAt: DateTime.now().add(const Duration(minutes: 30)),
+      ttlSeconds: 1800,
+    );
+    grants[albumId] = grant;
+    return grant;
+  }
+
+  @override
+  bool hasGrant(String albumId) => grants.containsKey(albumId);
 }
 
 Future<SodiumSumo> _initSodium() {

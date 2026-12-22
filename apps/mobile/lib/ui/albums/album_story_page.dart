@@ -329,6 +329,7 @@ class _AlbumStoryPageState extends State<AlbumStoryPage> {
           asset: _asAsset(entry),
           media: widget.media,
           fileKey: _story.fkOf(entry),
+          albumId: widget.albumId,
           selectionMode: _selecting,
           selected: _selected.contains(entry.assetId),
           onTap: () {

@@ -81,8 +81,11 @@ class _FakeApi implements LibraryReadApi {
   Future<LibraryUsage> fetchUsage() async => usage;
 
   @override
-  Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests) async =>
-      const <SignedSlot>[];
+  Future<List<SignedSlot>> fetchSlots(
+    List<SlotRequest> requests, {
+    String? albumId,
+    Map<String, String>? headers,
+  }) async => const <SignedSlot>[];
 }
 
 LibraryAsset _asset(

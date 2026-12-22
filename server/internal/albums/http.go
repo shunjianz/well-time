@@ -32,7 +32,8 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Get("/albums", h.list)
 	r.With(h.guard).Get("/albums/{id}", h.detail)
 	r.With(h.guard).Patch("/albums/{id}", h.rename)
-	r.With(h.guard).Get("/albums/{id}/items", h.items)
+	// 读条目与故事要过口令闸门：`X-Album-Grant` 由 h.grant 放进 ctx。
+	r.With(h.guard, h.grant).Get("/albums/{id}/items", h.items)
 	r.With(h.guard).Post("/albums/{id}/items:batch", h.addItems)
 	r.With(h.guard).Post("/albums/{id}/items:remove", h.removeItems)
 	r.With(h.guard).Post("/albums/{id}/trash", h.trash)
@@ -47,12 +48,17 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Get("/albums/{id}/keys", h.keys)
 	r.With(h.guard).Get("/albums/{id}/key-requests", h.keyRequests)
 	// 故事与时间线（§8.0.2）：故事只是分组，删故事不删照片。
-	r.With(h.guard).Get("/albums/{id}/stories", h.stories)
+	r.With(h.guard, h.grant).Get("/albums/{id}/stories", h.stories)
 	r.With(h.guard).Post("/albums/{id}/stories", h.createStory)
-	r.With(h.guard).Get("/albums/{id}/stories/{sid}", h.storyDetail)
+	r.With(h.guard, h.grant).Get("/albums/{id}/stories/{sid}", h.storyDetail)
 	r.With(h.guard).Patch("/albums/{id}/stories/{sid}", h.updateStory)
 	r.With(h.guard).Delete("/albums/{id}/stories/{sid}", h.deleteStory)
 	r.With(h.guard).Post("/albums/{id}/items:story", h.assignStory)
+	// 访问口令与一次性授权令牌（§8.16.2 P1-15）。
+	r.With(h.guard).Get("/albums/{id}/password", h.passwordInfo)
+	r.With(h.guard).Put("/albums/{id}/password", h.setPassword)
+	r.With(h.guard).Delete("/albums/{id}/password", h.disablePassword)
+	r.With(h.guard).Post("/albums/{id}/password:unlock", h.unlockPassword)
 }
 
 func (h *HTTP) create(w http.ResponseWriter, r *http.Request) {
@@ -455,6 +461,78 @@ func (h *HTTP) keyRequests(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpkit.WriteData(w, http.StatusOK, map[string]any{"items": items})
+}
+
+// ---- 访问口令与授权令牌（§8.16.2 P1-15） ----
+
+func (h *HTTP) passwordInfo(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	out, err := h.svc.PasswordInfo(r.Context(), p.UserID, chi.URLParam(r, "id"))
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) setPassword(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in SetPasswordInput
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.SetPassword(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) disablePassword(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	if err := h.svc.DisablePassword(r.Context(), p.UserID, chi.URLParam(r, "id")); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, map[string]any{"enabled": false})
+}
+
+func (h *HTTP) unlockPassword(w http.ResponseWriter, r *http.Request) {
+	p, ok := principal(w, r)
+	if !ok {
+		return
+	}
+	var in UnlockInput
+	if err := decode(w, r, &in); err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	out, err := h.svc.UnlockWithPassword(r.Context(), p.UserID, chi.URLParam(r, "id"), in)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+// grant 把 `X-Album-Grant` 放进 ctx：服务层的读闸门只认 ctx 里这一个值，
+// 避免每个 handler 各自解析请求头（漏一个就漏一个口子）。
+func (h *HTTP) grant(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := WithAlbumGrant(r.Context(), strings.TrimSpace(r.Header.Get("X-Album-Grant")))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 func principal(w http.ResponseWriter, r *http.Request) (auth.Principal, bool) {

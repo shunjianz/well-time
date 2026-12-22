@@ -3,6 +3,7 @@ library;
 
 import '../library/api.dart' show ApiTransport;
 import 'models.dart';
+import 'password.dart';
 
 /// 相册的读写能力。
 ///
@@ -122,6 +123,26 @@ abstract class AlbumsApi {
     String? storyId,
     required List<String> assetIds,
   });
+
+  // ---- 访问口令与一次性令牌（§8.16.2 P1-15）----
+
+  /// 口令元信息（KDF 参数 + 密文信封；服务端没有口令本身）。
+  Future<AlbumPasswordInfo> passwordInfo(String albumId);
+
+  /// 设置 / 修改口令（仅所有者；改口令即作废旧令牌）。
+  Future<AlbumPasswordInfo> setPassword(
+    String albumId,
+    AlbumPasswordPayload payload,
+  );
+
+  /// 关闭口令（仅所有者）。
+  Future<void> disablePassword(String albumId);
+
+  /// 用 verifier 换一次性令牌；成功后内部记住它，读接口自动带上。
+  Future<AlbumGrant> unlockPassword(String albumId, String verifier);
+
+  /// 本地是否还有该相册的有效令牌（界面据此决定要不要弹口令框）。
+  bool hasGrant(String albumId);
 }
 
 /// HTTP 实现。
@@ -129,6 +150,30 @@ class HttpAlbumsApi implements AlbumsApi {
   HttpAlbumsApi(this.transport);
 
   final ApiTransport transport;
+
+  /// 口令令牌：只在内存里，进程退出即失效（符合"一次性、30 分钟"的口径）。
+  final Map<String, AlbumGrant> _grants = <String, AlbumGrant>{};
+
+  @override
+  bool hasGrant(String albumId) {
+    final grant = _grants[albumId];
+    if (grant == null || grant.grantToken.isEmpty) return false;
+    if (!grant.isValid) {
+      _grants.remove(albumId);
+      return false;
+    }
+    return true;
+  }
+
+  /// 读接口的请求头：有令牌就带上 `X-Album-Grant`。
+  Map<String, String>? _grantHeaders(String albumId) {
+    if (!hasGrant(albumId)) return null;
+    return <String, String>{'X-Album-Grant': _grants[albumId]!.grantToken};
+  }
+
+  /// 给签名 URL 用的令牌：相册视图里取别人的素材时，下载器要用它。
+  String? grantToken(String albumId) =>
+      hasGrant(albumId) ? _grants[albumId]!.grantToken : null;
 
   @override
   Future<Album> create({
@@ -187,6 +232,7 @@ class HttpAlbumsApi implements AlbumsApi {
         if (storyId != null && storyId.isNotEmpty) 'storyId': storyId,
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
+      headers: _grantHeaders(albumId),
     );
     return AlbumItemsPage.fromJson(_asMap(data));
   }
@@ -203,6 +249,7 @@ class HttpAlbumsApi implements AlbumsApi {
         'limit': '$limit',
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
+      headers: _grantHeaders(albumId),
     );
     return AlbumStoriesPage.fromJson(_asMap(data));
   }
@@ -238,6 +285,7 @@ class HttpAlbumsApi implements AlbumsApi {
         'limit': '$limit',
         if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
       },
+      headers: _grantHeaders(albumId),
     );
     return AlbumStoryView.fromJson(_asMap(data));
   }
@@ -279,6 +327,41 @@ class HttpAlbumsApi implements AlbumsApi {
     );
     final moved = _asMap(data)['moved'];
     return moved is int ? moved : 0;
+  }
+
+  @override
+  Future<AlbumPasswordInfo> passwordInfo(String albumId) async {
+    final data = await transport.get('albums/$albumId/password');
+    return AlbumPasswordInfo.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<AlbumPasswordInfo> setPassword(
+    String albumId,
+    AlbumPasswordPayload payload,
+  ) async {
+    final data = await transport.put(
+      'albums/$albumId/password',
+      body: payload.toJson(),
+    );
+    return AlbumPasswordInfo.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<void> disablePassword(String albumId) async {
+    await transport.delete('albums/$albumId/password');
+    _grants.remove(albumId);
+  }
+
+  @override
+  Future<AlbumGrant> unlockPassword(String albumId, String verifier) async {
+    final data = await transport.post(
+      'albums/$albumId/password:unlock',
+      body: <String, Object?>{'verifier': verifier},
+    );
+    final grant = AlbumGrant.fromJson(_asMap(data));
+    _grants[albumId] = grant;
+    return grant;
   }
 
   @override

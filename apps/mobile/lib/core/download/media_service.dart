@@ -36,11 +36,20 @@ class LibraryMediaService {
   /// 已缓存的缩略图数量（界面可用它判断要不要清）。
   int get cachedCount => _cache.length;
 
+  /// 缓存代数：每次 [clear] 自增。界面据此知道"负缓存也清了，可以重试"。
+  int get generation => _generation;
+  int _generation = 0;
+
   /// 取一张缩略图；未解锁、无缩略图或解密失败都返回 null（界面画占位块，不报错）。
   ///
   /// [fileKey] 是"相册条目"场景的钥匙：共享相册里的素材不属于我自己的库，
   /// 只能先用 AK 解开条目里的 `wrappedFk` 再取图（§8.0.3）。
-  Future<Uint8List?> thumbnail(LibraryAsset asset, {Uint8List? fileKey}) {
+  /// [albumId] 是相册视图的上下文：签名 URL 要带相册口令令牌（§8.16.2 P1-15）。
+  Future<Uint8List?> thumbnail(
+    LibraryAsset asset, {
+    Uint8List? fileKey,
+    String? albumId,
+  }) {
     final cached = _cache.remove(asset.assetId);
     if (cached != null) {
       // 命中即刷新 LRU 顺序（Map 的插入顺序就是 LRU 顺序）。
@@ -53,12 +62,16 @@ class LibraryMediaService {
     final running = _inflight[asset.assetId];
     if (running != null) return running;
 
-    final future = _loadThumb(asset, fileKey);
+    final future = _loadThumb(asset, fileKey, albumId);
     _inflight[asset.assetId] = future;
     return future;
   }
 
-  Future<Uint8List?> _loadThumb(LibraryAsset asset, Uint8List? fileKey) async {
+  Future<Uint8List?> _loadThumb(
+    LibraryAsset asset,
+    Uint8List? fileKey,
+    String? albumId,
+  ) async {
     try {
       if (!session.isUnlocked && fileKey == null) return null;
       final variant = asset.variants.contains('thumb') ? 'thumb' : 'preview';
@@ -66,12 +79,14 @@ class LibraryMediaService {
           ? await downloader.download(
               asset: asset,
               fileKey: fileKey,
+              albumId: albumId,
               variant: variant,
             )
           : await session.withLibraryKey(
               (lk) => downloader.download(
                 asset: asset,
                 libraryKey: lk,
+                albumId: albumId,
                 variant: variant,
               ),
             );
@@ -114,10 +129,11 @@ class LibraryMediaService {
     );
   }
 
-  /// 退出登录 / 锁定后清空所有明文缩略图。
+  /// 退出登录 / 锁定后清空所有明文缩略图（同时清掉失败负缓存）。
   void clear() {
     _cache.clear();
     _failed.clear();
     _inflight.clear();
+    _generation++;
   }
 }

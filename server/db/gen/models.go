@@ -22,6 +22,15 @@ type AccountIdentities struct {
 	LastUsedAt pgtype.Timestamptz
 }
 
+type AlbumGrants struct {
+	TokenHash []byte
+	AlbumID   string
+	UserID    string
+	IssuedAt  pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+	RevokedAt pgtype.Timestamptz
+}
+
 type AlbumItems struct {
 	AlbumID       string
 	AssetID       string
@@ -76,6 +85,19 @@ type AlbumPasswordEnvelopes struct {
 	Alg       string
 	CreatedBy string
 	CreatedAt pgtype.Timestamptz
+}
+
+type AlbumPasswords struct {
+	AlbumID      string
+	KdfAlg       string
+	KdfSalt      []byte
+	KdfMem       int32
+	KdfOps       int32
+	KdfPar       int32
+	VerifierHash []byte
+	CreatedBy    string
+	CreatedAt    pgtype.Timestamptz
+	UpdatedAt    pgtype.Timestamptz
 }
 
 type Albums struct {

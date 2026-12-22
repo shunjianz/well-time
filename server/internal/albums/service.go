@@ -27,6 +27,7 @@ import (
 	dbgen "github.com/well-time/well-time/server/db/gen"
 	"github.com/well-time/well-time/server/internal/contract"
 	"github.com/well-time/well-time/server/internal/platform/httpkit"
+	"github.com/well-time/well-time/server/internal/platform/ratelimit"
 )
 
 // 相册相关常量。
@@ -67,13 +68,19 @@ type Deps struct {
 	Queries *dbgen.Queries
 	// PhoneKey 是手机号 HMAC 索引键（k_phone）：邀请成员时用它把号码解析成账号。
 	PhoneKey []byte
+	// Limiter 是口令解锁的限流器；不注入时退回进程内计数（本地开发与测试）。
+	Limiter ratelimit.Limiter
+	// AuditPepper 是审计里 actor 标识的 HMAC pepper；不注入时退回裸 sha256。
+	AuditPepper []byte
 }
 
 // Service 实现相册容器与引用。
 type Service struct {
-	pool     *pgxpool.Pool
-	q        *dbgen.Queries
-	phoneKey []byte
+	pool        *pgxpool.Pool
+	q           *dbgen.Queries
+	phoneKey    []byte
+	limiter     ratelimit.Limiter
+	auditPepper []byte
 }
 
 // NewService 构造相册服务。
@@ -84,7 +91,14 @@ func NewService(d Deps) (*Service, error) {
 	if len(d.PhoneKey) != 32 {
 		return nil, errors.New("相册服务缺少 k_phone（32 字节）")
 	}
-	return &Service{pool: d.Pool, q: d.Queries, phoneKey: d.PhoneKey}, nil
+	limiter := d.Limiter
+	if limiter == nil {
+		limiter = ratelimit.NewMemory()
+	}
+	return &Service{
+		pool: d.Pool, q: d.Queries, phoneKey: d.PhoneKey,
+		limiter: limiter, auditPepper: d.AuditPepper,
+	}, nil
 }
 
 // Album 是相册的读模型（列表与详情共用）。
@@ -550,6 +564,10 @@ func (s *Service) ItemsScoped(ctx context.Context, userID, albumID, cursor strin
 	}
 	album, err := s.Detail(ctx, userID, albumID)
 	if err != nil {
+		return ItemsPage{}, err
+	}
+	// 口令相册：条目必须先过 `X-Album-Grant`（§8.16.2 P1-15）。
+	if err := s.requireGrant(ctx, userID, album); err != nil {
 		return ItemsPage{}, err
 	}
 	var beforeAt pgtype.Timestamptz

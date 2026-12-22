@@ -105,6 +105,10 @@ func (s *Service) ListStories(ctx context.Context, userID, albumID, cursor strin
 	if album.State != "active" {
 		return StoriesPage{}, httpkit.NewError(contract.CodeAlbumForbidden, errors.New("相册在回收站里"))
 	}
+	// 口令相册：故事时间线同样要过 `X-Album-Grant`。
+	if err := s.requireGrant(ctx, userID, album); err != nil {
+		return StoriesPage{}, err
+	}
 	var beforeDate pgtype.Date
 	var beforeID pgtype.Text
 	if cursor != "" {
@@ -213,6 +217,10 @@ func (s *Service) CreateStory(ctx context.Context, userID, albumID string, in St
 func (s *Service) StoryDetail(ctx context.Context, userID, albumID, storyID, cursor string, limit int) (StoryView, error) {
 	album, err := s.Detail(ctx, userID, albumID)
 	if err != nil {
+		return StoryView{}, err
+	}
+	// 口令相册：故事详情同样要过 `X-Album-Grant`。
+	if err := s.requireGrant(ctx, userID, album); err != nil {
 		return StoryView{}, err
 	}
 	row, err := s.q.GetStoryForMember(ctx, dbgen.GetStoryForMemberParams{

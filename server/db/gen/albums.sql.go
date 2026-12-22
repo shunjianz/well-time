@@ -427,6 +427,42 @@ func (q *Queries) InviteAlbumMember(ctx context.Context, arg InviteAlbumMemberPa
 	return err
 }
 
+const listAlbumAssetIDsForMedia = `-- name: ListAlbumAssetIDsForMedia :many
+SELECT i.asset_id FROM album_items i
+JOIN album_members m ON m.album_id = i.album_id AND m.user_id = $1 AND m.state = 'active'
+WHERE i.album_id = $2
+  AND i.state = 'active'
+  AND i.key_epoch >= m.joined_epoch
+  AND i.asset_id = ANY($3::char(16)[])
+`
+
+type ListAlbumAssetIDsForMediaParams struct {
+	UserID  string
+	AlbumID string
+	Ids     []string
+}
+
+// 签名 URL 的第二种归属：素材不在我库里，但在我能解锁的这个相册里（成员看别人的照片）。
+func (q *Queries) ListAlbumAssetIDsForMedia(ctx context.Context, arg ListAlbumAssetIDsForMediaParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listAlbumAssetIDsForMedia, arg.UserID, arg.AlbumID, arg.Ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []string{}
+	for rows.Next() {
+		var asset_id string
+		if err := rows.Scan(&asset_id); err != nil {
+			return nil, err
+		}
+		items = append(items, asset_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAlbumItems = `-- name: ListAlbumItems :many
 SELECT album_id, asset_id, added_by, wrapped_fk, key_epoch, story_id, state, seq, added_at, removed_at, removed_by, removed_reason FROM album_items
 WHERE album_id = $1 AND state = 'active'

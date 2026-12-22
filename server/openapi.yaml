@@ -751,6 +751,117 @@ paths:
                       detached: { type: integer, description: 回到散片区的条目数 }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/password:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    get:
+      summary: 口令元信息（在册成员可读；不含口令与派生密钥）
+      responses:
+        '200':
+          description: 元信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumPasswordInfo' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+    put:
+      summary: 设置 / 修改口令（仅所有者；改口令即作废旧 grantToken）
+      description: |
+        服务端只存密文信封、KDF 参数与 `sha256(verifier)`：口令从不出设备。
+        `kdfMem` 上限 64 MiB，保证低端机解信封不 OOM（P1-5）；`epoch` 必须是相册当前纪元。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kdfAlg, kdfSalt, kdfMem, kdfOps, verifier, wrappedAk, epoch]
+              properties:
+                kdfAlg: { type: string, enum: [argon2id13-1] }
+                kdfSalt: { type: string, format: byte, description: 16 字节 }
+                kdfMem: { type: integer, description: KiB；8 MiB..64 MiB }
+                kdfOps: { type: integer, description: 1..10 }
+                kdfPar: { type: integer, default: 1 }
+                verifier:
+                  type: string
+                  format: byte
+                  description: '32 字节；HMAC(KEK_pw, "album-password-verifier" + 0x00 + albumId)'
+                wrappedAk: { type: string, format: byte }
+                alg: { type: string, default: xchacha20p1305-1 }
+                epoch: { type: integer }
+      responses:
+        '200':
+          description: 元信息
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumPasswordInfo' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+    delete:
+      summary: 关闭口令（仅所有者；立即作废全部 grantToken）
+      responses:
+        '200':
+          description: 已关闭
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      enabled: { type: boolean }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+  /albums/{id}/password:unlock:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/ResourceId' }
+    post:
+      summary: 口令解锁 → 一次性 grantToken（TTL 30 分钟，绑定 userId + albumId）
+      description: |
+        客户端先用 KDF 派生 `KEK_pw` 再算 verifier，口令本身不上传。
+        错误口令 `ALBUM_PASSWORD_WRONG`；连续错误进入冷却 `ALBUM_PASSWORD_LOCKED`（429，含 retryAfterSeconds）。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verifier]
+              properties:
+                verifier: { type: string, format: byte }
+      responses:
+        '200':
+          description: 令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AlbumGrant' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
   /albums/{id}/trash:
     parameters:
       - name: id
@@ -1885,6 +1996,37 @@ components:
         items:
           allOf: [{ $ref: '#/components/schemas/AlbumItemsPage' }]
           description: 该故事的条目页（60 张/页，游标与散片区独立）。
+    AlbumPasswordInfo:
+      type: object
+      description: 相册口令元信息（服务端不存口令、不存派生密钥）。
+      required: [enabled, keyEpoch, envelopes]
+      properties:
+        enabled: { type: boolean }
+        kdfAlg: { type: string }
+        kdfSalt: { type: string, format: byte }
+        kdfMem: { type: integer, description: KiB }
+        kdfOps: { type: integer }
+        kdfPar: { type: integer }
+        alg: { type: string }
+        keyEpoch: { type: integer }
+        envelopes:
+          type: array
+          items:
+            type: object
+            required: [epoch, wrappedAk, alg]
+            properties:
+              epoch: { type: integer }
+              wrappedAk: { type: string, format: byte }
+              alg: { type: string }
+    AlbumGrant:
+      type: object
+      required: [grantToken, expiresAt, ttlSeconds]
+      properties:
+        grantToken:
+          type: string
+          description: 放 `X-Album-Grant` 请求头；库内只存它的 sha256。
+        expiresAt: { $ref: '#/components/schemas/Timestamp' }
+        ttlSeconds: { type: integer, description: 固定 1800（30 分钟） }
     Album:
       type: object
       description: 相册（叙事容器）。不持有素材所有权，只通过 album_items 引用（§8.0）。
