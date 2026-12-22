@@ -11,10 +11,13 @@ import 'window.dart';
 
 /// 云图库一屏的控制器。
 class LibraryController {
-  LibraryController({required this.api, this.pageSize = 60});
+  LibraryController({required this.api, this.mutations, this.pageSize = 60});
 
   /// 读接口（假实现用于单测）。
   final LibraryReadApi api;
+
+  /// 回收站写接口；为空表示当前会话只读（例如未解锁时）。
+  final LibraryTrashApi? mutations;
 
   /// 一页条数，与服务端默认值一致。
   final int pageSize;
@@ -179,6 +182,25 @@ class LibraryController {
       _notify();
     }
     return applied;
+  }
+
+  /// 移入回收站（宫格多选删除）。
+  ///
+  /// 服务端已经在同一个事务里下发了 `op='delete'`，本地仍然立刻摘除：
+  /// 删除是用户最不能容忍"没反应"的操作，不能等下一次增量对账才消失。
+  Future<MutateResult> trashAssets(List<String> assetIds) async {
+    final api = mutations;
+    if (api == null) {
+      throw StateError('当前会话未接入回收站接口');
+    }
+    final result = await api.trashAssets(assetIds);
+    for (final id in result.updated) {
+      _window = _window.withoutAsset(id);
+    }
+    _notify();
+    // 回收站占用立刻反映到容量页（usedBytes 不变，trashedBytes 变），不刷新会让用户以为没删掉。
+    await reloadUsage();
+    return result;
   }
 
   /// 重新拉用量（容量页进入时调用）。

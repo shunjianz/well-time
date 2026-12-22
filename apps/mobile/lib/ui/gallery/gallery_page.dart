@@ -1,10 +1,15 @@
 import 'package:flutter/material.dart';
 
+import '../../core/download/media_service.dart';
+import '../../core/library/api.dart';
 import '../../core/library/controller.dart';
 import '../../core/library/models.dart';
 import '../../core/library/window.dart';
 import '../theme.dart';
+import '../trash/trash_page.dart';
 import '../usage/usage_page.dart';
+import '../viewer/asset_viewer_page.dart';
+import 'asset_tile.dart';
 import 'filter_sheet.dart';
 
 /// 云图库（UI v1.6 第 00 屏）：顶部常驻备份状态，宫格按天分组，每张标「已备份 / 待备份」。
@@ -12,9 +17,24 @@ import 'filter_sheet.dart';
 /// 数据全部来自 [LibraryController]：首屏、上拉分页、筛选、增量对账都在那一层，
 /// 这里只负责把状态画出来。
 class GalleryPage extends StatefulWidget {
-  const GalleryPage({super.key, required this.controller});
+  const GalleryPage({
+    super.key,
+    required this.controller,
+    this.media,
+    this.trashApi,
+    this.onUnlock,
+  });
 
   final LibraryController controller;
+
+  /// 缩略图与原图服务；未解锁时为空，宫格画占位块。
+  final LibraryMediaService? media;
+
+  /// 回收站接口；为空时隐藏删除入口（只读会话）。
+  final LibraryTrashApi? trashApi;
+
+  /// 未解锁时点照片的去处（解锁页）；为空表示不提供解锁入口。
+  final VoidCallback? onUnlock;
 
   @override
   State<GalleryPage> createState() => _GalleryPageState();
@@ -22,6 +42,11 @@ class GalleryPage extends StatefulWidget {
 
 class _GalleryPageState extends State<GalleryPage> {
   final ScrollController _scroll = ScrollController();
+
+  /// 多选模式与已选素材（只在界面层，不写进数据窗口）。
+  bool _selectionMode = false;
+  final Set<String> _selected = <String>{};
+  bool _deleting = false;
 
   LibraryController get _controller => widget.controller;
 
@@ -67,14 +92,23 @@ class _GalleryPageState extends State<GalleryPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            _TitleBar(
-              onFilter: () => _openFilter(context),
-              onUsage: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(
-                  builder: (_) => UsagePage(controller: _controller),
+            if (_selectionMode)
+              _SelectionBar(
+                count: _selected.length,
+                allSelected: _selected.length == _controller.window.items.length,
+                onCancel: _exitSelection,
+                onToggleAll: _toggleSelectAll,
+              )
+            else
+              _TitleBar(
+                onFilter: () => _openFilter(context),
+                onUsage: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => UsagePage(controller: _controller),
+                  ),
                 ),
+                onTrash: widget.trashApi == null ? null : _openTrash,
               ),
-            ),
             Expanded(
               child: RefreshIndicator(
                 color: WtColors.ink,
@@ -85,6 +119,13 @@ class _GalleryPageState extends State<GalleryPage> {
                 ),
               ),
             ),
+            // 操作条固定在底部：多选时拇指刚好落在删除键上。
+            if (_selectionMode)
+              _DeleteBar(
+                count: _selected.length,
+                busy: _deleting,
+                onDelete: _confirmDelete,
+              ),
           ],
         ),
       ),
@@ -128,6 +169,10 @@ class _GalleryPageState extends State<GalleryPage> {
                       ),
                   ],
                 ),
+              ],
+              if (widget.media == null && widget.onUnlock != null) ...<Widget>[
+                const SizedBox(height: 12),
+                _UnlockBanner(onUnlock: widget.onUnlock!),
               ],
               const SizedBox(height: 14),
               _DeviceChips(
@@ -186,7 +231,18 @@ class _GalleryPageState extends State<GalleryPage> {
         _sectionHeader(group.day, group.count, group.backedUp, group.pending),
       );
       slivers.add(
-        _grid(<Widget>[for (final asset in assets) _AssetTile(asset: asset)]),
+        _grid(<Widget>[
+          for (final asset in assets)
+            AssetTile(
+              key: ValueKey<String>(asset.assetId),
+              asset: asset,
+              media: widget.media,
+              selectionMode: _selectionMode,
+              selected: _selected.contains(asset.assetId),
+              onTap: () => _onTapAsset(asset),
+              onLongPress: () => _enterSelection(asset),
+            ),
+        ]),
       );
     }
 
@@ -268,6 +324,127 @@ class _GalleryPageState extends State<GalleryPage> {
     );
   }
 
+  /// 点一下：多选态里切换选中，否则打开查看器。
+  void _onTapAsset(LibraryAsset asset) {
+    if (_selectionMode) {
+      setState(() {
+        if (!_selected.remove(asset.assetId)) {
+          _selected.add(asset.assetId);
+        }
+        if (_selected.isEmpty) _selectionMode = false;
+      });
+      return;
+    }
+    final media = widget.media;
+    if (media == null) {
+      widget.onUnlock?.call();
+      return;
+    }
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => AssetViewerPage(asset: asset, media: media),
+      ),
+    );
+  }
+
+  /// 长按进入多选并选中当前这张。
+  void _enterSelection(LibraryAsset asset) {
+    setState(() {
+      _selectionMode = true;
+      _selected.add(asset.assetId);
+    });
+  }
+
+  void _exitSelection() {
+    setState(() {
+      _selectionMode = false;
+      _selected.clear();
+    });
+  }
+
+  void _toggleSelectAll() {
+    final all = _controller.window.items.map((a) => a.assetId).toSet();
+    setState(() {
+      if (_selected.length == all.length) {
+        _selected.clear();
+        _selectionMode = false;
+      } else {
+        _selected
+          ..clear()
+          ..addAll(all);
+      }
+    });
+  }
+
+  /// 二次确认：删除是"移入回收站"，文案必须说清 60 天后才彻底删除。
+  Future<void> _confirmDelete() async {
+    if (_selected.isEmpty || _deleting) return;
+    final count = _selected.length;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: WtColors.paper,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(WtRadius.r4)),
+        ),
+        title: Text('把这 $count 张移入回收站？'),
+        content: const Text(
+          '它们会从云图库里消失，但 60 天内随时可以恢复。'
+          '彻底删除后不可找回，本机照片不受影响。',
+          style: TextStyle(fontSize: 13, color: WtColors.ink2, height: 1.7),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            style: TextButton.styleFrom(foregroundColor: WtColors.ink2),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            style: TextButton.styleFrom(foregroundColor: WtColors.clay),
+            child: const Text('移入回收站'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _deleting = true);
+    try {
+      final result = await _controller.trashAssets(_selected.toList());
+      if (!mounted) return;
+      _exitSelection();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.updated.isEmpty
+                ? '这些照片已经不在云图库里了'
+                : '已移入回收站 · ${result.updated.length} 张',
+          ),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(e.message.isEmpty ? '删除失败，请稍后重试' : e.message)),
+      );
+    } finally {
+      if (mounted) setState(() => _deleting = false);
+    }
+  }
+
+  /// 回收站入口：恢复后回到宫格，因此回来时重拉第一页。
+  Future<void> _openTrash() async {
+    final api = widget.trashApi;
+    if (api == null) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TrashPage(api: api, onRestored: _controller.refresh),
+      ),
+    );
+    await _controller.reloadUsage();
+  }
+
   Future<void> _openFilter(BuildContext context) async {
     final next = await showModalBottomSheet<LibraryFilter>(
       context: context,
@@ -288,12 +465,132 @@ class _GalleryPageState extends State<GalleryPage> {
   }
 }
 
+/// 多选态标题栏：取消 / 已选 N 张 / 全选。
+class _SelectionBar extends StatelessWidget {
+  const _SelectionBar({
+    required this.count,
+    required this.allSelected,
+    required this.onCancel,
+    required this.onToggleAll,
+  });
+
+  final int count;
+  final bool allSelected;
+  final VoidCallback onCancel;
+  final VoidCallback onToggleAll;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(WtSpace.page, 8, WtSpace.page, 12),
+      child: Row(
+        children: <Widget>[
+          TextButton(
+            onPressed: onCancel,
+            style: TextButton.styleFrom(
+              foregroundColor: WtColors.ink2,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(44, 32),
+            ),
+            child: const Text('取消', style: TextStyle(fontSize: 13)),
+          ),
+          const Spacer(),
+          Text(
+            '已选 $count 张',
+            style: const TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: WtColors.ink,
+            ),
+          ),
+          const Spacer(),
+          TextButton(
+            onPressed: onToggleAll,
+            style: TextButton.styleFrom(
+              foregroundColor: WtColors.ink,
+              padding: EdgeInsets.zero,
+              minimumSize: const Size(44, 32),
+            ),
+            child: Text(
+              allSelected ? '取消全选' : '全选',
+              style: const TextStyle(fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 多选态底部操作条：删除（移入回收站）+ 保留期口径。
+class _DeleteBar extends StatelessWidget {
+  const _DeleteBar({
+    required this.count,
+    required this.busy,
+    required this.onDelete,
+  });
+
+  final int count;
+  final bool busy;
+  final Future<void> Function() onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(WtSpace.page, 10, WtSpace.page, 10),
+      decoration: const BoxDecoration(
+        color: WtColors.card,
+        border: Border(top: BorderSide(color: WtColors.line)),
+      ),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(
+              count == 0 ? '选几张再删' : '$count 张会进入回收站，60 天内可恢复',
+              style: const TextStyle(fontSize: 11.5, color: WtColors.ink3),
+            ),
+          ),
+          const SizedBox(width: 12),
+          FilledButton(
+            onPressed: count == 0 || busy ? null : () => onDelete(),
+            style: FilledButton.styleFrom(
+              backgroundColor: WtColors.clay,
+              foregroundColor: Colors.white,
+              disabledBackgroundColor: WtColors.sand2,
+              disabledForegroundColor: WtColors.ink3,
+              shape: const RoundedRectangleBorder(borderRadius: WtRadius.chip),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            ),
+            child: busy
+                ? const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      color: Colors.white,
+                    ),
+                  )
+                : const Text('删除', style: TextStyle(fontSize: 13)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 顶部标题栏：标题 + 筛选 + 容量入口。
 class _TitleBar extends StatelessWidget {
-  const _TitleBar({required this.onFilter, required this.onUsage});
+  const _TitleBar({
+    required this.onFilter,
+    required this.onUsage,
+    this.onTrash,
+  });
 
   final VoidCallback onFilter;
   final VoidCallback onUsage;
+
+  /// 回收站入口；为空时不渲染（只读会话没有删除能力）。
+  final VoidCallback? onTrash;
 
   @override
   Widget build(BuildContext context) {
@@ -313,6 +610,10 @@ class _TitleBar extends StatelessWidget {
           ),
           _RoundIconButton(icon: Icons.tune, onTap: onFilter),
           const SizedBox(width: 8),
+          if (onTrash != null) ...<Widget>[
+            _RoundIconButton(icon: Icons.delete_outline, onTap: onTrash!),
+            const SizedBox(width: 8),
+          ],
           _RoundIconButton(icon: Icons.pie_chart_outline, onTap: onUsage),
         ],
       ),
@@ -454,6 +755,42 @@ class _BackupCard extends StatelessWidget {
   }
 }
 
+/// 未解锁提示：宫格画的是占位块，这里给出唯一的下一条动作。
+class _UnlockBanner extends StatelessWidget {
+  const _UnlockBanner({required this.onUnlock});
+
+  final VoidCallback onUnlock;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: WtColors.noticeBg,
+        borderRadius: BorderRadius.circular(WtRadius.r3),
+        border: Border.all(color: WtColors.line),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.lock_outline, size: 15, color: WtColors.ink2),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              '解锁后就能看到缩略图、下载原图',
+              style: TextStyle(fontSize: 12, color: WtColors.ink2),
+            ),
+          ),
+          TextButton(
+            onPressed: onUnlock,
+            style: TextButton.styleFrom(foregroundColor: WtColors.ink),
+            child: const Text('解锁', style: TextStyle(fontSize: 12.5)),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
 /// 设备筛选 chips（横向滚动）。
 class _DeviceChips extends StatelessWidget {
   const _DeviceChips({
@@ -521,74 +858,6 @@ class _DeviceChips extends StatelessWidget {
   }
 }
 
-/// 宫格里的一张照片。缩略图需要解密与图像管线，Phase 0 先按 UI v1.6 的占位块呈现，
-/// 角标与「已备份 / 待备份」是真实状态。
-class _AssetTile extends StatelessWidget {
-  const _AssetTile({required this.asset});
-
-  final LibraryAsset asset;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: WtRadius.tile,
-      child: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: _tileColors(asset.assetId),
-              ),
-            ),
-          ),
-          if (asset.isVideo)
-            const Positioned(
-              right: 6,
-              top: 6,
-              child: Icon(
-                Icons.play_circle_fill,
-                size: 16,
-                color: Colors.white70,
-              ),
-            ),
-          Positioned(
-            left: 5,
-            bottom: 5,
-            child: _Badge(
-              text: asset.isBackedUp ? '已备份' : '待备份',
-              background: asset.isBackedUp
-                  ? const Color(0x85141210)
-                  : WtColors.clay,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// 占位色：用 assetId 的哈希稳定取色，同一张照片每次渲染颜色不变。
-  List<Color> _tileColors(String assetId) {
-    final seed = assetId.codeUnits.fold<int>(
-      7,
-      (acc, unit) => (acc * 31 + unit) & 0x7fffffff,
-    );
-    const palette = <Color>[
-      Color(0xFFE7DFD2),
-      Color(0xFFDED4C4),
-      Color(0xFFE9E2D6),
-      Color(0xFFD8CDBD),
-      Color(0xFFE3D9C9),
-      Color(0xFFCFC4B4),
-    ];
-    final a = palette[seed % palette.length];
-    final b = palette[(seed ~/ 7) % palette.length];
-    return <Color>[a, b];
-  }
-}
-
 /// 本机还没传完的一格（同一张照片可能有多档，只要有一档在队列里就显示待备份）。
 class _PendingTile extends StatelessWidget {
   const _PendingTile({required this.pending});
@@ -620,46 +889,20 @@ class _PendingTile extends StatelessWidget {
           Positioned(
             left: 5,
             bottom: 5,
-            child: _Badge(text: pending.label, background: WtColors.clay),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  const _Badge({required this.text, required this.background});
-
-  final String text;
-  final Color background;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-      decoration: BoxDecoration(
-        color: background,
-        borderRadius: BorderRadius.circular(5),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Container(
-            width: 4,
-            height: 4,
-            decoration: const BoxDecoration(
-              color: Colors.white,
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 3),
-          Text(
-            text,
-            style: const TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w600,
-              color: Colors.white,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+              decoration: BoxDecoration(
+                color: WtColors.clay,
+                borderRadius: BorderRadius.circular(5),
+              ),
+              child: Text(
+                pending.label,
+                style: const TextStyle(
+                  fontSize: 9,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
             ),
           ),
         ],

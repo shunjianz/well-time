@@ -2,6 +2,8 @@
 package library
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -33,6 +35,12 @@ func (h *HTTP) Routes(r chi.Router) {
 	r.With(h.guard).Get("/library/assets", h.listAssets)
 	r.With(h.guard).Get("/library/usage", h.usage)
 	r.With(h.guard).Get("/sync/changes", h.changes)
+
+	// 回收站（§8.10）：删除 / 恢复 / 清空 / 列表。
+	r.With(h.guard).Post("/library/assets:trash", h.trashAssets)
+	r.With(h.guard).Post("/library/assets:restore", h.restoreAssets)
+	r.With(h.guard).Post("/library/assets:purge", h.purgeAssets)
+	r.With(h.guard).Get("/library/trash", h.listTrash)
 }
 
 func (h *HTTP) listAssets(w http.ResponseWriter, r *http.Request) {
@@ -122,6 +130,78 @@ func (h *HTTP) changes(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	page, err := h.svc.Changes(r.Context(), p.UserID, since, limit)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, page)
+}
+
+// mutateRequest 是删除 / 恢复 / 清空三个接口的入参（一次最多 100 个）。
+type mutateRequest struct {
+	AssetIDs []string `json:"assetIds"`
+}
+
+func (h *HTTP) trashAssets(w http.ResponseWriter, r *http.Request) {
+	h.mutate(w, r, func(ctx context.Context, userID string, ids []string) (MutateResult, error) {
+		return h.svc.TrashAssets(ctx, userID, ids)
+	})
+}
+
+func (h *HTTP) restoreAssets(w http.ResponseWriter, r *http.Request) {
+	h.mutate(w, r, func(ctx context.Context, userID string, ids []string) (MutateResult, error) {
+		return h.svc.RestoreAssets(ctx, userID, ids)
+	})
+}
+
+func (h *HTTP) purgeAssets(w http.ResponseWriter, r *http.Request) {
+	h.mutate(w, r, func(ctx context.Context, userID string, ids []string) (MutateResult, error) {
+		return h.svc.PurgeAssets(ctx, userID, ids)
+	})
+}
+
+func (h *HTTP) mutate(
+	w http.ResponseWriter,
+	r *http.Request,
+	fn func(context.Context, string, []string) (MutateResult, error),
+) {
+	p, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		httpkit.WriteError(w, r, httpkit.NewError(contract.CodeAuthInvalid, nil))
+		return
+	}
+	var req mutateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		httpkit.WriteError(w, r, httpkit.NewError(contract.CodePreconditionFailed,
+			errors.New("请求体必须是 JSON，例如 {\"assetIds\":[\"...\"]}")))
+		return
+	}
+	out, err := fn(r.Context(), p.UserID, req.AssetIDs)
+	if err != nil {
+		httpkit.WriteError(w, r, err)
+		return
+	}
+	httpkit.WriteData(w, http.StatusOK, out)
+}
+
+func (h *HTTP) listTrash(w http.ResponseWriter, r *http.Request) {
+	p, ok := auth.PrincipalFrom(r.Context())
+	if !ok {
+		httpkit.WriteError(w, r, httpkit.NewError(contract.CodeAuthInvalid, nil))
+		return
+	}
+	q := r.URL.Query()
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 {
+			httpkit.WriteError(w, r, httpkit.NewError(contract.CodePreconditionFailed,
+				errors.New("limit 必须是正整数")))
+			return
+		}
+		limit = n
+	}
+	page, err := h.svc.Trash(r.Context(), p.UserID, strings.TrimSpace(q.Get("cursor")), limit)
 	if err != nil {
 		httpkit.WriteError(w, r, err)
 		return

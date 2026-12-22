@@ -284,13 +284,24 @@ func (r *Runner) PurgeAsset(ctx context.Context, assetID, libraryID string) erro
 	})
 }
 
-// EnqueuePurge 由删除接口或定时扫描调用：到期的回收站素材入队。
-func (r *Runner) EnqueuePurge(ctx context.Context, assetID, libraryID string) error {
-	payload, _ := json.Marshal(map[string]string{"assetId": assetID, "libraryId": libraryID})
-	_, err := r.q.EnqueueJob(ctx, dbgen.EnqueueJobParams{
+// EnqueuePurge 把素材彻底删除任务入队（立即到期）。
+//
+// 抽成包级函数是因为删除接口只有 `*dbgen.Queries`、没有对象存储：
+// 顺序（分享快照 → 对象 → 行）仍然只由 worker 的 PurgeAsset 保证，接口只负责入队。
+func EnqueuePurge(ctx context.Context, q *dbgen.Queries, assetID, libraryID string) error {
+	payload, err := json.Marshal(map[string]string{"assetId": assetID, "libraryId": libraryID})
+	if err != nil {
+		return err
+	}
+	_, err = q.EnqueueJob(ctx, dbgen.EnqueueJobParams{
 		Kind: KindPurgeAsset, Payload: payload, RunAfter: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 	})
 	return err
+}
+
+// EnqueuePurge 由删除接口或定时扫描调用：到期的回收站素材入队。
+func (r *Runner) EnqueuePurge(ctx context.Context, assetID, libraryID string) error {
+	return EnqueuePurge(ctx, r.q, assetID, libraryID)
 }
 
 // EnqueueDuePurges 扫描回收站到期素材并入队（供 worker 的定时任务调用）。

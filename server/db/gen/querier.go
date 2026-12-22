@@ -122,6 +122,9 @@ type Querier interface {
 	ListAssetResources(ctx context.Context, assetID string) ([]AssetResources, error)
 	// 批量取槽位：一次把 N 个素材的原始资源与派生变体全捞回来，避免每张照片两次往返。
 	ListAssetResourcesForAssets(ctx context.Context, assetIds []string) ([]AssetResources, error)
+	// 批量操作前的一次性归属校验：少一个 id 就说明调用者越权，整批拒绝，
+	// 不做"部分成功"（与 assets:batch-urls 同一口径）。
+	ListAssetStatesInLibrary(ctx context.Context, arg ListAssetStatesInLibraryParams) ([]ListAssetStatesInLibraryRow, error)
 	// 只返回已提交水位（commit_xid < pg_snapshot_xmin）内的行：避免"未提交的小 seq 先被读到"。
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
 	ListCompletedSessionsByAsset(ctx context.Context, arg ListCompletedSessionsByAssetParams) ([]UploadSessions, error)
@@ -146,6 +149,8 @@ type Querier interface {
 	// 物理对象 key 由 (uid, assetId, role, variant) 决定，按会话反查即可，不依赖字符串拼接。
 	ListStorageObjectsForAsset(ctx context.Context, assetID string) ([]StorageObjects, error)
 	ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbumParams) ([]Stories, error)
+	// 回收站列表：按 trashed_at 倒序键集分页（排序键是"什么时候删的"，不是拍摄时间）。
+	ListTrashedAssetsPage(ctx context.Context, arg ListTrashedAssetsPageParams) ([]ListTrashedAssetsPageRow, error)
 	LockJob(ctx context.Context, arg LockJobParams) (int64, error)
 	MarkAssetTrashed(ctx context.Context, arg MarkAssetTrashedParams) (int64, error)
 	MarkAssetVerified(ctx context.Context, arg MarkAssetVerifiedParams) error
@@ -154,6 +159,7 @@ type Querier interface {
 	// 取待跑任务：到点的 pending，或锁定已过期的 running。
 	PickJobs(ctx context.Context, limit int32) ([]Jobs, error)
 	RecordShareLinkHit(ctx context.Context, id string) error
+	RestoreAssets(ctx context.Context, arg RestoreAssetsParams) (int64, error)
 	// 失败重试：3 次以内回到 pending（按指数退避），超过则 failed 并留给告警。
 	RetryJob(ctx context.Context, arg RetryJobParams) (int64, error)
 	RevokeAllDevices(ctx context.Context, userID string) (int64, error)
@@ -166,6 +172,11 @@ type Querier interface {
 	SoftDeleteStory(ctx context.Context, arg SoftDeleteStoryParams) (int64, error)
 	TouchDevice(ctx context.Context, id string) error
 	TouchIdentity(ctx context.Context, arg TouchIdentityParams) error
+	// 素材回收站（§8.10）：素材 60 天、相册 30 天。
+	//
+	// 入回收站只改 state，**不释放字节**：used_bytes 由 purge 时扣减，容量页的「回收站占用」
+	// 与库里真实占用一致（用户看到的是"还能清出多少"，不是"已经省了多少"）。
+	TrashAssets(ctx context.Context, arg TrashAssetsParams) (int64, error)
 	UpdateDeviceRefreshHash(ctx context.Context, arg UpdateDeviceRefreshHashParams) (int64, error)
 	// 只允许改 title_ct / note_ct / story_date（§7.3 #56）；key_epoch 随 rekey 由服务端重封后更新。
 	UpdateStoryText(ctx context.Context, arg UpdateStoryTextParams) (int64, error)

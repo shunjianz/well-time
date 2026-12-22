@@ -363,6 +363,116 @@ class SignedSlot {
   );
 }
 
+/// 批量操作（删除 / 恢复 / 清空）的幂等结果（§8.10）。
+///
+/// `skipped` 不是错误：重复点删除、或另一台设备已经处理过，都属于成功路径，
+/// 界面据此把按钮置灰而不是弹错误。
+class MutateResult {
+  const MutateResult({
+    this.updated = const <String>[],
+    this.skipped = const <String>[],
+    this.purgeAfter,
+  });
+
+  /// 真正生效的素材。
+  final List<String> updated;
+
+  /// 状态不满足而跳过的素材。
+  final List<String> skipped;
+
+  /// 仅删除返回：彻底删除的时间（素材回收站 60 天）。
+  final String? purgeAfter;
+
+  bool get isEmpty => updated.isEmpty;
+
+  factory MutateResult.fromJson(Map<String, Object?> json) => MutateResult(
+    updated: _stringList(json, 'updated'),
+    skipped: _stringList(json, 'skipped'),
+    purgeAfter: _nullableString(json, 'purgeAfter'),
+  );
+}
+
+/// 回收站里的一条（§8.10：素材保留 60 天）。
+class TrashedAsset {
+  const TrashedAsset({
+    required this.assetId,
+    required this.mediaType,
+    required this.source,
+    required this.takenDay,
+    required this.dedupeTag,
+    required this.verifyState,
+    required this.ciphertextSize,
+    required this.trashedAt,
+    required this.purgeAfter,
+    required this.daysLeft,
+    this.deviceId,
+    this.variants = const <String>[],
+    this.resourceRoles = const <String>[],
+  });
+
+  final String assetId;
+  final String mediaType;
+  final String source;
+  final String takenDay;
+  final String dedupeTag;
+  final String verifyState;
+  final int ciphertextSize;
+  final String trashedAt;
+  final String purgeAfter;
+
+  /// 「还有 N 天清空」（服务端向上取整，不会提前显示 0）。
+  final int daysLeft;
+  final String? deviceId;
+  final List<String> variants;
+  final List<String> resourceRoles;
+
+  bool get isBackedUp => verifyState == 'verified';
+
+  /// 界面文案：`还有 60 天清空`。
+  String get countdownLabel => daysLeft <= 0 ? '即将清空' : '还有 $daysLeft 天清空';
+
+  factory TrashedAsset.fromJson(Map<String, Object?> json) => TrashedAsset(
+    assetId: _string(json, 'assetId'),
+    mediaType: _string(json, 'mediaType', fallback: 'photo'),
+    source: _string(json, 'source', fallback: 'camera'),
+    takenDay: _string(json, 'takenDay'),
+    dedupeTag: _string(json, 'dedupeTag'),
+    verifyState: _string(json, 'verifyState', fallback: 'pending'),
+    ciphertextSize: _int(json, 'ciphertextSize') ?? 0,
+    trashedAt: _string(json, 'trashedAt'),
+    purgeAfter: _string(json, 'purgeAfter'),
+    daysLeft: _int(json, 'daysLeft') ?? 0,
+    deviceId: _nullableString(json, 'deviceId'),
+    variants: _stringList(json, 'variants'),
+    resourceRoles: _stringList(json, 'resourceRoles'),
+  );
+}
+
+/// 回收站的一页。
+class TrashPage {
+  const TrashPage({
+    this.items = const <TrashedAsset>[],
+    this.totalCount = 0,
+    this.nextCursor,
+    this.hasMore = false,
+  });
+
+  final List<TrashedAsset> items;
+  final int totalCount;
+  final String? nextCursor;
+  final bool hasMore;
+
+  factory TrashPage.fromJson(Map<String, Object?> json) => TrashPage(
+    items: (json['items'] as List<dynamic>? ?? const <dynamic>[])
+        .whereType<Map<String, Object?>>()
+        .map(TrashedAsset.fromJson)
+        .toList(growable: false),
+    totalCount: _int(json, 'totalCount') ?? 0,
+    nextCursor: _nullableString(json, 'nextCursor'),
+    hasMore: json['hasMore'] == true,
+  );
+}
+
 /// 一段用量分布（媒体类型 / 来源 / 设备）。
 class UsageSlice {
   const UsageSlice({

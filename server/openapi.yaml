@@ -435,6 +435,101 @@ paths:
                   data: { $ref: '#/components/schemas/LibraryUsage' }
         '401': { $ref: '#/components/responses/Error' }
         '403': { $ref: '#/components/responses/Error' }
+  /library/assets:trash:
+    post:
+      summary: 移入回收站（一次最多 100 张）
+      description: |
+        入回收站只改状态：素材立刻从宫格消失（`sync/changes` 下发 `op='delete'`、`state='trashed'`），
+        但仍占配额；60 天后由 worker 彻底删除。重复删除是幂等成功，进 `skipped` 而不是报错。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetIdBatch' }
+      responses:
+        '200':
+          description: 生效与跳过的素材
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/MutateResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /library/assets:restore:
+    post:
+      summary: 从回收站恢复
+      description: |
+        恢复后回到原来那一天（拍摄时间与分组不变），并下发 `op='upsert'`、`state='active'`。
+        只接受已在回收站的素材，宫格里的素材进 `skipped`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetIdBatch' }
+      responses:
+        '200':
+          description: 生效与跳过的素材
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/MutateResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /library/assets:purge:
+    post:
+      summary: 清空回收站（立即彻底删除）
+      description: |
+        只接受**已在回收站**的素材：宫格里的照片必须先经过一次删除确认，不允许一步抹掉。
+        接口只入队，删除顺序由 worker 的 `purge_asset` 统一保证（分享快照置不可用 → 删对象 → 删行），
+        完成后下发 `op='delete'`、`state='purged'`。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetIdBatch' }
+      responses:
+        '200':
+          description: 已入队的素材
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/MutateResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /library/trash:
+    get:
+      summary: 回收站列表（按删除时间倒序）
+      description: |
+        键集分页，排序键是 `trashed_at` 倒序 + assetId 倒序。每项带 `purgeAfter` 与 `daysLeft`，
+        界面直接显示「还有 N 天清空」。回收站占用计入 `/library/usage` 的 `usedBytes`。
+      parameters:
+        - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Limit'
+      responses:
+        '200':
+          description: 一页回收站
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/TrashPage' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
   /sync/changes:
     get:
       summary: 增量同步（单表变更日志）
@@ -900,6 +995,17 @@ components:
             params:
               type: object
               additionalProperties: true
+        library:
+          type: object
+          description: |
+            云图库的库钥匙信封（`LK` 被 `MK` 包裹）。换机时和 MK 信封一起返回，
+            新设备用一把恢复码就能打开两层信封，不需要额外请求（§6.3.4）。
+          nullable: true
+          properties:
+            libraryId: { $ref: '#/components/schemas/ResourceId' }
+            lkWrapped: { type: string, format: byte }
+            alg: { type: string }
+            keyVersion: { type: integer }
         devices:
           type: array
           items:
@@ -1248,6 +1354,65 @@ components:
           type: array
           description: 已存在的原始资源角色（Live Photo 会有 photo + live_video）。
           items: { type: string, enum: [photo, live_video, raw, adjustment, depth, other] }
+    AssetIdBatch:
+      type: object
+      required: [assetIds]
+      properties:
+        assetIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: '#/components/schemas/ResourceId' }
+
+    MutateResult:
+      type: object
+      description: |
+        批量操作的幂等结果：`updated` 是真正生效的，`skipped` 是状态不满足或已被别的设备处理过的。
+        `skipped` 不是错误——界面据此把按钮置灰，而不是弹错误。
+      properties:
+        updated:
+          type: array
+          items: { $ref: '#/components/schemas/ResourceId' }
+        skipped:
+          type: array
+          items: { $ref: '#/components/schemas/ResourceId' }
+        purgeAfter:
+          type: string
+          format: date-time
+          description: 仅 trash 返回：素材彻底删除的时间（60 天后）。
+
+    TrashedItem:
+      type: object
+      properties:
+        assetId: { $ref: '#/components/schemas/ResourceId' }
+        mediaType: { type: string, enum: [photo, video] }
+        source: { type: string, enum: [camera, screenshot, imported, other] }
+        deviceId: { $ref: '#/components/schemas/ResourceId' }
+        takenDay: { type: string, description: 拍摄地当天（YYYY-MM-DD）。 }
+        dedupeTag: { type: string, description: 32 字节十六进制，客户端据此重算 FK。 }
+        hashAlg: { type: string }
+        verifyState: { type: string, enum: [pending, verified, mismatch] }
+        ciphertextSize: { type: integer, format: int64 }
+        variants:
+          type: array
+          items: { type: string }
+        resourceRoles:
+          type: array
+          items: { type: string }
+        trashedAt: { type: string, format: date-time }
+        purgeAfter: { type: string, format: date-time }
+        daysLeft: { type: integer, description: 界面「还有 N 天清空」（向上取整）。 }
+
+    TrashPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/TrashedItem' }
+        totalCount: { type: integer, format: int64 }
+        nextCursor: { type: string }
+        hasMore: { type: boolean }
+
     DayGroup:
       type: object
       required: [day, count, backedUp, pending]

@@ -28,6 +28,9 @@ type DeviceInfo struct {
 }
 
 // Profile 是 GET /keys/me 的返回：全部是密文，没有可解材料（§7.3 #6）。
+//
+// 云图库的 `lk_wrapped` 也在这里返回：换机时"一把恢复码解两种信封"必须在同一次往返里拿到，
+// 否则新设备要先猜库 ID 才能取库信封（库 ID 本来就该由服务端告知，§8.14 每用户唯一）。
 type Profile struct {
 	UserID             string
 	MKEnvelopeRecovery []byte
@@ -36,6 +39,10 @@ type Profile struct {
 	UKPrivWrapped      []byte
 	MKSalt             []byte
 	Argon2Params       json.RawMessage
+	LibraryID          string
+	LKWrapped          []byte
+	LKAlg              string
+	LKKeyVersion       int32
 	Devices            []DeviceInfo
 }
 
@@ -69,6 +76,16 @@ func (s *Service) Me(ctx context.Context, userID string) (Profile, error) {
 		MKSalt:             user.MkSalt,
 		Argon2Params:       user.Argon2Params,
 		Devices:            make([]DeviceInfo, 0, len(devices)),
+	}
+	lib, err := s.q.GetLibraryByUser(ctx, userID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Profile{}, httpkit.NewError(contract.CodeInternal, err)
+	}
+	if err == nil {
+		out.LibraryID = lib.ID
+		out.LKWrapped = lib.LkWrapped
+		out.LKAlg = lib.Alg
+		out.LKKeyVersion = lib.KeyVersion
 	}
 	for _, d := range devices {
 		out.Devices = append(out.Devices, DeviceInfo{
@@ -113,7 +130,16 @@ type meResponse struct {
 		Salt   string          `json:"salt"`
 		Params json.RawMessage `json:"params"`
 	} `json:"recoveryKdf"`
+	// Library 是云图库的库钥匙信封；未完成初始化的账号为 null。
+	Library *libraryPayload `json:"library,omitempty"`
 	Devices []devicePayload `json:"devices"`
+}
+
+type libraryPayload struct {
+	LibraryID  string `json:"libraryId"`
+	LKWrapped  string `json:"lkWrapped"`
+	Alg        string `json:"alg"`
+	KeyVersion int32  `json:"keyVersion"`
 }
 
 func (h *HTTP) me(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +163,14 @@ func (h *HTTP) me(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.RecoveryKdf.Salt = base64.StdEncoding.EncodeToString(profile.MKSalt)
 	resp.RecoveryKdf.Params = profile.Argon2Params
+	if profile.LibraryID != "" {
+		resp.Library = &libraryPayload{
+			LibraryID:  profile.LibraryID,
+			LKWrapped:  base64.StdEncoding.EncodeToString(profile.LKWrapped),
+			Alg:        profile.LKAlg,
+			KeyVersion: profile.LKKeyVersion,
+		}
+	}
 	for _, d := range profile.Devices {
 		item := devicePayload{ID: d.ID, Name: d.Name, Platform: d.Platform}
 		if d.LastSeenAt.Valid {

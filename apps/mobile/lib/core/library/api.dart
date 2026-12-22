@@ -166,8 +166,26 @@ abstract class LibraryReadApi {
   Future<List<SignedSlot>> fetchSlots(List<SlotRequest> requests);
 }
 
+/// 回收站能力（§8.10）：删除 / 恢复 / 清空 / 列表。
+///
+/// 与读接口分开，是因为"能不能删"和"能不能看"是两件事：只读页面（分享预览、
+/// 半登录状态）只依赖 [LibraryReadApi]，不会因为拿到写接口就误删素材。
+abstract class LibraryTrashApi {
+  /// 移入回收站（一次最多 100 张，服务端会拒绝超量）。
+  Future<MutateResult> trashAssets(List<String> assetIds);
+
+  /// 从回收站恢复。
+  Future<MutateResult> restoreAssets(List<String> assetIds);
+
+  /// 清空回收站（立即彻底删除，只接受已在回收站的素材）。
+  Future<MutateResult> purgeAssets(List<String> assetIds);
+
+  /// 回收站列表。
+  Future<TrashPage> fetchTrash({String? cursor, int limit = 60});
+}
+
 /// 基于 [ApiTransport] 的实现。
-class LibraryApi implements LibraryReadApi {
+class LibraryApi implements LibraryReadApi, LibraryTrashApi {
   LibraryApi(this.transport);
 
   final ApiTransport transport;
@@ -227,6 +245,43 @@ class LibraryApi implements LibraryReadApi {
         .whereType<Map<String, Object?>>()
         .map(SignedSlot.fromJson)
         .toList(growable: false);
+  }
+  @override
+  Future<TrashPage> fetchTrash({String? cursor, int limit = 60}) async {
+    final data = await transport.get(
+      'library/trash',
+      query: <String, String>{
+        'limit': '$limit',
+        if (cursor != null && cursor.isNotEmpty) 'cursor': cursor,
+      },
+    );
+    return TrashPage.fromJson(_asMap(data));
+  }
+
+  @override
+  Future<MutateResult> trashAssets(List<String> assetIds) =>
+      _mutate('library/assets:trash', assetIds);
+
+  @override
+  Future<MutateResult> restoreAssets(List<String> assetIds) =>
+      _mutate('library/assets:restore', assetIds);
+
+  @override
+  Future<MutateResult> purgeAssets(List<String> assetIds) =>
+      _mutate('library/assets:purge', assetIds);
+
+  Future<MutateResult> _mutate(String path, List<String> assetIds) async {
+    if (assetIds.isEmpty) {
+      throw ArgumentError('assetIds 不能为空');
+    }
+    if (assetIds.length > 100) {
+      throw ArgumentError('一次最多处理 100 张，实际 ${assetIds.length}');
+    }
+    final data = await transport.post(
+      path,
+      body: <String, Object?>{'assetIds': assetIds},
+    );
+    return MutateResult.fromJson(_asMap(data));
   }
 }
 
