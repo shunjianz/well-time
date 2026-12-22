@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # 仅用于恢复码的 BIP39 校验位（SHA-256）与后续指纹计算，不涉及任何内容加密。
+  crypto: ^3.0.5
 
 dev_dependencies:
   flutter_test:
@@ -17,3 +19,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/bip39_chinese_simplified.txt

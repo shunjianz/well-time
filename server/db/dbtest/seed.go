@@ -119,6 +119,24 @@ func CreateAlbum(t *testing.T, ctx context.Context, q *dbgen.Queries, ownerID st
 	return albumID
 }
 
+// CreateShareLink 建一条无密码的分享链接（冻结快照），返回 linkId。
+func CreateShareLink(t *testing.T, ctx context.Context, q *dbgen.Queries, albumID, creatorID string) string {
+	t.Helper()
+	linkID := MustID(t)
+	if _, err := q.CreateShareLink(ctx, dbgen.CreateShareLinkParams{
+		ID:                linkID,
+		AlbumID:           albumID,
+		CreatedBy:         creatorID,
+		SnapshotItemCount: 1,
+		SnapshotBytes:     1024,
+		ExpiresAt:         pgtype.Timestamptz{Time: time.Now().AddDate(0, 0, 7), Valid: true},
+		Seq:               1,
+	}); err != nil {
+		t.Fatalf("建分享链接失败: %v", err)
+	}
+	return linkID
+}
+
 // CreateStory 建一个故事，返回故事 ID。
 func CreateStory(t *testing.T, ctx context.Context, q *dbgen.Queries, albumID, creatorID string) string {
 	t.Helper()

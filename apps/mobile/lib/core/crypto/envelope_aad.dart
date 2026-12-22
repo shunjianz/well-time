@@ -1,0 +1,43 @@
+/// 信封 AAD 的客户端实现（ARCHITECTURE §8.16.2 P1-1）。
+///
+/// 与服务端 `server/internal/contract/aad.go` 必须逐字节一致：任何一方的编码改动
+/// 都会让已有信封解不开，因此双方各自都有硬编码字节的测试。
+///
+/// 编码规则：`tag ‖ 0x00 ‖ field0 ‖ 0x00 ‖ field1 …`
+library;
+
+import 'dart:convert';
+import 'dart:typed_data';
+
+class EnvelopeAad {
+  const EnvelopeAad._();
+
+  static Uint8List _build(String tag, List<String> fields) {
+    final out = BytesBuilder();
+    out.add(utf8.encode(tag));
+    out.addByte(0);
+    for (var i = 0; i < fields.length; i++) {
+      if (i > 0) out.addByte(0);
+      out.add(utf8.encode(fields[i]));
+    }
+    return out.toBytes();
+  }
+
+  /// `mk\x00<userId>\x00<kdfId>`
+  static Uint8List mkEnvelope(String userId, String kdfId) => _build('mk', [userId, kdfId]);
+
+  /// `lk\x00<userId>\x00<libraryId>`
+  static Uint8List libraryKey(String userId, String libraryId) => _build('lk', [userId, libraryId]);
+
+  /// `ak\x00<albumId>\x00<epoch>\x00<userId>`
+  static Uint8List albumKey(String albumId, int epoch, String userId) =>
+      _build('ak', [albumId, epoch.toString(), userId]);
+
+  /// `item\x00<albumId>\x00<assetId>\x00<epoch>`
+  static Uint8List albumItem(String albumId, String assetId, int epoch) =>
+      _build('item', [albumId, assetId, epoch.toString()]);
+
+  /// `link\x00<linkId>\x00<assetId>\x00<variant>`
+  static Uint8List shareLinkItem(String linkId, String assetId, String variant) =>
+      _build('link', [linkId, assetId, variant]);
+}

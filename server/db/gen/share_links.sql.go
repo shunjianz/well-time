@@ -11,6 +11,22 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countShareLinkItemsByState = `-- name: CountShareLinkItemsByState :one
+SELECT count(*)::bigint AS count FROM share_link_items WHERE link_id = $1 AND state = $2
+`
+
+type CountShareLinkItemsByStateParams struct {
+	LinkID string
+	State  string
+}
+
+func (q *Queries) CountShareLinkItemsByState(ctx context.Context, arg CountShareLinkItemsByStateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countShareLinkItemsByState, arg.LinkID, arg.State)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const createShareLink = `-- name: CreateShareLink :one
 
 INSERT INTO share_links (
@@ -135,9 +151,10 @@ func (q *Queries) InsertShareLinkItem(ctx context.Context, arg InsertShareLinkIt
 }
 
 const listShareLinkItems = `-- name: ListShareLinkItems :many
-SELECT link_id, asset_id, variant, wrapped_fk, alg, created_at FROM share_link_items WHERE link_id = $1 ORDER BY asset_id, variant
+SELECT link_id, asset_id, variant, wrapped_fk, alg, created_at, state, unavailable_at FROM share_link_items WHERE link_id = $1 ORDER BY asset_id, variant
 `
 
+// 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 func (q *Queries) ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error) {
 	rows, err := q.db.Query(ctx, listShareLinkItems, linkID)
 	if err != nil {
@@ -154,6 +171,8 @@ func (q *Queries) ListShareLinkItems(ctx context.Context, linkID string) ([]Shar
 			&i.WrappedFk,
 			&i.Alg,
 			&i.CreatedAt,
+			&i.State,
+			&i.UnavailableAt,
 		); err != nil {
 			return nil, err
 		}
@@ -163,6 +182,21 @@ func (q *Queries) ListShareLinkItems(ctx context.Context, linkID string) ([]Shar
 		return nil, err
 	}
 	return items, nil
+}
+
+const markShareLinkItemsUnavailableByAsset = `-- name: MarkShareLinkItemsUnavailableByAsset :execrows
+UPDATE share_link_items
+SET state = 'unavailable', unavailable_at = now()
+WHERE asset_id = $1 AND state = 'active'
+`
+
+// 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+func (q *Queries) MarkShareLinkItemsUnavailableByAsset(ctx context.Context, assetID string) (int64, error) {
+	result, err := q.db.Exec(ctx, markShareLinkItemsUnavailableByAsset, assetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const recordShareLinkHit = `-- name: RecordShareLinkHit :exec

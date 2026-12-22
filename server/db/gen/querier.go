@@ -6,41 +6,67 @@ package dbgen
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 type Querier interface {
 	AddLibraryUsage(ctx context.Context, arg AddLibraryUsageParams) (AddLibraryUsageRow, error)
+	ConsumeSMSCode(ctx context.Context, id int64) (int64, error)
 	CountActiveAssets(ctx context.Context, libraryID string) (int64, error)
+	CountActiveDevices(ctx context.Context, userID string) (int64, error)
 	CountAlbumItems(ctx context.Context, albumID string) (int64, error)
+	// 限流用：某号码 / 某 IP 在时间窗内已发送的条数（§6.5.5）。
+	CountSMSCodesSince(ctx context.Context, arg CountSMSCodesSinceParams) (int64, error)
+	CountShareLinkItemsByState(ctx context.Context, arg CountShareLinkItemsByStateParams) (int64, error)
 	// 相册：叙事容器，只持有引用（§8.0）。Phase 0 只落契约级读写。
 	CreateAlbum(ctx context.Context, arg CreateAlbumParams) (Albums, error)
 	// 素材与原始资源/派生变体（§7.2、P0-6）。
 	// Phase 0 只提供契约级读写；上传主链（presign/commit/校验）在 Phase 0-4 落地。
 	CreateAsset(ctx context.Context, arg CreateAssetParams) (Assets, error)
+	// 设备与刷新令牌（§6.5.3）：设备只承担"凭证绑定与吊销"，不持有任何密钥信封。
+	CreateDevice(ctx context.Context, arg CreateDeviceParams) (Devices, error)
 	// 云图库：每用户唯一（§8.14）。
 	CreateLibrary(ctx context.Context, arg CreateLibraryParams) (Libraries, error)
+	CreatePhoneIdentity(ctx context.Context, arg CreatePhoneIdentityParams) error
+	CreateSMSCode(ctx context.Context, arg CreateSMSCodeParams) (int64, error)
 	// 分享链接：快照一次写入、永不跟随相册变化（R30）；服务端只中转密文（§8.12）。
 	CreateShareLink(ctx context.Context, arg CreateShareLinkParams) (ShareLinks, error)
 	// 故事：相册的下级对象，必须属于一个相册；唯一必填字段 story_date（§7.2、§8.0.2）。
 	CreateStory(ctx context.Context, arg CreateStoryParams) (Stories, error)
 	// 账号：Phase 0 只落契约所需的最小读写（登录/注册细节在 Phase 0-3）。
 	CreateUser(ctx context.Context, arg CreateUserParams) (Users, error)
+	CreateWechatIdentity(ctx context.Context, arg CreateWechatIdentityParams) error
+	DeleteExpiredSMSCodes(ctx context.Context) (int64, error)
 	GetAlbum(ctx context.Context, id string) (Albums, error)
 	GetAlbumMember(ctx context.Context, arg GetAlbumMemberParams) (AlbumMembers, error)
 	GetAsset(ctx context.Context, id string) (Assets, error)
 	GetAssetByDedupeTag(ctx context.Context, arg GetAssetByDedupeTagParams) (Assets, error)
 	GetAssetInLibrary(ctx context.Context, arg GetAssetInLibraryParams) (Assets, error)
+	GetDevice(ctx context.Context, id string) (Devices, error)
+	GetDeviceByRefreshHash(ctx context.Context, refreshTokenHash []byte) (Devices, error)
+	GetDeviceForUser(ctx context.Context, arg GetDeviceForUserParams) (Devices, error)
+	// 身份绑定与短信验证码（§6.5、§6.5.5）
+	// 铁律：库里只出现 phone_hash（HMAC）与 phone_enc（KMS AEAD 密文），绝无明文号码（R27）；
+	//       验证码只存 HMAC(pepper, code)。
+	GetIdentityByPhone(ctx context.Context, phoneHash []byte) (AccountIdentities, error)
+	GetIdentityByWechat(ctx context.Context, arg GetIdentityByWechatParams) (AccountIdentities, error)
 	GetLibrary(ctx context.Context, id string) (Libraries, error)
 	GetLibraryByUser(ctx context.Context, userID string) (Libraries, error)
 	GetShareLink(ctx context.Context, id string) (ShareLinks, error)
 	GetStory(ctx context.Context, id string) (Stories, error)
 	GetUser(ctx context.Context, id string) (Users, error)
+	IncrementSMSCodeAttempts(ctx context.Context, id int64) error
 	InsertAlbumMember(ctx context.Context, arg InsertAlbumMemberParams) error
 	// 单一变更日志（P0-8）：所有写路径在同一事务内插入；客户端只按这一张表推游标。
 	InsertChange(ctx context.Context, arg InsertChangeParams) (InsertChangeRow, error)
 	InsertShareLinkHit(ctx context.Context, arg InsertShareLinkHitParams) error
 	InsertShareLinkItem(ctx context.Context, arg InsertShareLinkItemParams) error
+	LastSMSCodeCreatedAt(ctx context.Context, phoneHash []byte) (pgtype.Timestamptz, error)
 	LatestChangeSeq(ctx context.Context, arg LatestChangeSeqParams) (int64, error)
+	// 取最近一条仍在有效期内、未消费的验证码；调用方负责校验尝试次数。
+	LatestSMSCode(ctx context.Context, arg LatestSMSCodeParams) (SmsCodes, error)
+	ListActiveDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
 	ListAlbumItems(ctx context.Context, arg ListAlbumItemsParams) ([]AlbumItems, error)
 	// 只返回 epoch >= joined_epoch 的信封（P1-7）。
 	ListAlbumKeyEnvelopesForUser(ctx context.Context, arg ListAlbumKeyEnvelopesForUserParams) ([]AlbumKeyEnvelopes, error)
@@ -49,14 +75,26 @@ type Querier interface {
 	ListAssetResources(ctx context.Context, assetID string) ([]AssetResources, error)
 	// 只返回已提交水位（commit_xid < pg_snapshot_xmin）内的行：避免"未提交的小 seq 先被读到"。
 	ListChangesSince(ctx context.Context, arg ListChangesSinceParams) ([]ListChangesSinceRow, error)
+	ListDevicesByUser(ctx context.Context, userID string) ([]Devices, error)
+	ListIdentitiesByUser(ctx context.Context, userID string) ([]AccountIdentities, error)
 	ListLibraryAssets(ctx context.Context, arg ListLibraryAssetsParams) ([]Assets, error)
+	// 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 	ListShareLinkItems(ctx context.Context, linkID string) ([]ShareLinkItems, error)
 	ListStoriesByAlbum(ctx context.Context, arg ListStoriesByAlbumParams) ([]Stories, error)
 	MarkAssetVerified(ctx context.Context, arg MarkAssetVerifiedParams) error
+	// 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+	MarkShareLinkItemsUnavailableByAsset(ctx context.Context, assetID string) (int64, error)
 	RecordShareLinkHit(ctx context.Context, id string) error
+	RevokeAllDevices(ctx context.Context, userID string) (int64, error)
+	// 吊销时保留 refresh_token_hash：刷新请求才能被识别成"设备已吊销"（DEVICE_REVOKED），
+	// 而不是笼统的 AUTH_INVALID。哈希本身不可反推出令牌。
+	RevokeDevice(ctx context.Context, arg RevokeDeviceParams) (int64, error)
 	RevokeShareLink(ctx context.Context, id string) (int64, error)
 	SetAssetFavorite(ctx context.Context, arg SetAssetFavoriteParams) (int64, error)
 	SoftDeleteStory(ctx context.Context, arg SoftDeleteStoryParams) (int64, error)
+	TouchDevice(ctx context.Context, id string) error
+	TouchIdentity(ctx context.Context, arg TouchIdentityParams) error
+	UpdateDeviceRefreshHash(ctx context.Context, arg UpdateDeviceRefreshHashParams) (int64, error)
 	// 只允许改 title_ct / note_ct / story_date（§7.3 #56）；key_epoch 随 rekey 由服务端重封后更新。
 	UpdateStoryText(ctx context.Context, arg UpdateStoryTextParams) (int64, error)
 	// 相册条目：引用，不是归属；重复加入是幂等更新（§7.4 ③b）。

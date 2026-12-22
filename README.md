@@ -55,7 +55,34 @@ make check         # up → migrate-up → test → build
 
 - [x] 1 仓库骨架：monorepo、CI（lint/test/build/sqlc/分享页/移动端）、compose 依赖、迁移工具、配置与密钥注入
 - [x] 2 契约先行：§7.2 DDL、sqlc 生成、§7.5 错误码常量、AAD 与密文容器常量、契约测试骨架
-- [ ] 3 账号与密钥自举（短信/微信登录、`register:complete`、`keys/me`、设备注册与吊销）
+- [x] 3 账号与密钥自举：短信/微信登录、`register:complete`、`keys/me`、设备注册与吊销；客户端恢复码（24 词 / 52 字符）
 - [ ] 4 上传主链、5 云图库读取、6 主链端到端验收
+
+## 已接入的接口（Phase 0-3）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| POST | `/v1/auth/sms:send` | 发验证码（单号 60s/10 条每日，单 IP 20/小时、100/日） |
+| POST | `/v1/auth/sms:verify` | 校验验证码；未注册返回 `registerToken` |
+| POST | `/v1/auth/wechat:exchange` | 微信授权码登录（未配置凭据时返回 412） |
+| POST | `/v1/auth/refresh` | 轮换刷新令牌（旧的立即失效） |
+| POST | `/v1/auth/register:complete` | 首次初始化：建账号 + 云图库 + 设备（需注册票据） |
+| GET | `/v1/keys/me` | 读取 MK/UK/LK 信封与设备列表（全密文） |
+| POST | `/v1/devices/{id}/revoke` | 吊销设备（该设备令牌立即失效） |
+
+本地联调（`WT_ENV=dev` 且 `WT_DEV_SMS_FIXED_CODE` 已配置时使用固定验证码）：
+
+```bash
+curl -X POST localhost:8080/v1/auth/sms:send -H 'Content-Type: application/json' \
+  -d '{"phone":"13800138000"}'
+curl -X POST localhost:8080/v1/auth/sms:verify -H 'Content-Type: application/json' \
+  -d '{"phone":"13800138000","code":"135790","device":{"id":"9H4M2KXQ7T3ZP8VA","name":"iPhone 15","platform":"ios"}}'
+```
+
+约束与当前边界：
+- 生产环境未接入短信供应商时 api 会拒绝启动（不接受"假装发短信"）；微信凭据可选。
+- 令牌为 EdDSA(Ed25519) 签名的 JWT，access 15 min、register 30 min；刷新令牌只存 SHA-256 哈希。
+- 客户端恢复码已实现（BIP39 中文 24 词 + 52 字符 Crockford Base32，含抄错校验）；
+  MK 的实际解封要引入 libsodium（`flutter_sodium`），随上传链（Phase 0-4）一起落地。
 
 规约：提交信息用 Conventional Commits；接口变更先改 `server/openapi.yaml` 再改实现；实现与架构冲突时改代码或提 PR 改架构，不允许「代码自成一套」。

@@ -33,6 +33,192 @@ paths:
                 $ref: '#/components/schemas/HealthResponse'
         '500':
           $ref: '#/components/responses/Error'
+  /auth/sms:send:
+    post:
+      summary: 发送登录验证码
+      description: |
+        同一号码 60 秒 1 条、每日 10 条；同一 IP 每小时 20 条、每日 100 条。
+        不透露该号码是否已注册（响应与耗时口径一致）。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone]
+              additionalProperties: false
+              properties:
+                phone:
+                  type: string
+                  description: 境内手机号，可带 +86。
+                  example: '13800138000'
+      responses:
+        '200':
+          description: 已提交发送
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    required: [maskedPhone, expiresInSeconds]
+                    properties:
+                      maskedPhone: { type: string, example: '138****8000' }
+                      expiresInSeconds: { type: integer, example: 300 }
+        '422': { $ref: '#/components/responses/Error' }
+        '429': { $ref: '#/components/responses/Error' }
+  /auth/sms:verify:
+    post:
+      summary: 校验验证码（登录 / 换取注册票据）
+      description: 同一验证码最多 5 次尝试，超限即作废。未注册号码返回 registerToken。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [phone, code, device]
+              additionalProperties: false
+              properties:
+                phone: { type: string }
+                code: { type: string, example: '135790' }
+                device: { $ref: '#/components/schemas/DeviceInput' }
+      responses:
+        '200':
+          description: 已登录或返回注册票据
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, data]
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/LoginResult' }
+        '401': { $ref: '#/components/responses/Error' }
+        '410': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /auth/wechat:exchange:
+    post:
+      summary: 微信授权码登录
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code, device]
+              additionalProperties: false
+              properties:
+                code: { type: string }
+                device: { $ref: '#/components/schemas/DeviceInput' }
+      responses:
+        '200':
+          description: 已登录或返回注册票据
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/LoginResult' }
+        '412': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /auth/refresh:
+    post:
+      summary: 轮换刷新令牌
+      description: 旧刷新令牌立即失效；设备被吊销后返回 DEVICE_REVOKED。
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              additionalProperties: false
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: 新令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AuthTokens' }
+        '401': { $ref: '#/components/responses/Error' }
+  /auth/register:complete:
+    post:
+      summary: 完成首次初始化（建账号 + 云图库 + 设备）
+      description: 需要 registerToken（作用域 register），用户令牌不可用。服务端只校验结构与长度。
+      security:
+        - registerToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '200':
+          description: 初始化完成，返回用户态令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/AuthTokens' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
+  /keys/me:
+    get:
+      summary: 读取密钥封装（全部是密文）
+      responses:
+        '200':
+          description: 封装与设备列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data: { $ref: '#/components/schemas/KeysMe' }
+        '401': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+  /devices/{id}/revoke:
+    post:
+      summary: 吊销设备
+      description: 吊销后该设备的 access token 与刷新令牌立即失效。
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/ResourceId' }
+      responses:
+        '200':
+          description: 已吊销
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { const: true }
+                  data:
+                    type: object
+                    properties:
+                      revoked: { type: boolean }
+                      deviceId: { $ref: '#/components/schemas/ResourceId' }
+        '401': { $ref: '#/components/responses/Error' }
+        '412': { $ref: '#/components/responses/Error' }
 components:
   securitySchemes:
     bearerAuth:
@@ -40,6 +226,11 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Access Token（EdDSA，TTL 15 min）。令牌里不含任何密钥材料。
+    registerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: 注册票据（作用域 register，TTL 30 min），只能用于 /auth/register:complete。
   parameters:
     Cursor:
       name: cursor
@@ -178,6 +369,112 @@ components:
         nextCursor:
           type: [string, 'null']
           description: null 表示没有更多数据。
+    DeviceInput:
+      type: object
+      required: [id, name, platform]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/ResourceId'
+          description: 客户端生成的设备 ID。
+        name: { type: string, maxLength: 64 }
+        platform: { type: string, enum: [ios, android] }
+    AuthTokens:
+      type: object
+      required: [registered, accessToken, refreshToken]
+      properties:
+        registered: { type: boolean, const: true }
+        accessToken: { type: string }
+        accessTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        refreshToken: { type: string }
+        refreshTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+    LoginResult:
+      type: object
+      required: [registered]
+      properties:
+        registered:
+          type: boolean
+          description: false 时只返回 registerToken（只能用于 register:complete）。
+        accessToken: { type: string }
+        accessTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        refreshToken: { type: string }
+        refreshTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        registerToken: { type: string }
+        registerTokenExpiresAt: { $ref: '#/components/schemas/Timestamp' }
+        maskedPhone: { type: string, example: '138****8000' }
+    RegisterRequest:
+      type: object
+      required: [userId, keys, library, device]
+      additionalProperties: false
+      properties:
+        userId: { $ref: '#/components/schemas/ResourceId' }
+        keys:
+          type: object
+          required: [mkSalt, argon2Params, mkEnvelopeRecovery, ukPub, ukPrivWrapped]
+          additionalProperties: false
+          properties:
+            mkSalt: { type: string, format: byte, description: 32 字节。 }
+            argon2Params:
+              type: object
+              required: [alg, m, t, p]
+              properties:
+                alg: { type: string, const: argon2id }
+                m: { type: integer, minimum: 65536 }
+                t: { type: integer, minimum: 3 }
+                p: { type: integer, minimum: 1 }
+            mkEnvelopeRecovery:
+              type: string
+              format: byte
+              description: MK 被 KEK_rec 包裹；AAD = mk\x00userId\x00recovery。
+            mkEnvelopePass:
+              type: string
+              format: byte
+              description: 可选。MK 被 KEK_pass 包裹；AAD = mk\x00userId\x00pass。
+            ukPub: { type: string, format: byte, description: 32 字节 X25519 公钥。 }
+            ukPrivWrapped:
+              type: string
+              format: byte
+              description: UK 私钥被 MK 包裹；AAD = mk\x00userId\x00uk-priv。
+        library:
+          type: object
+          required: [id, lkWrapped, keyVersion]
+          additionalProperties: false
+          properties:
+            id: { $ref: '#/components/schemas/ResourceId' }
+            lkWrapped:
+              type: string
+              format: byte
+              description: LK 被 MK 包裹；AAD = lk\x00userId\x00libraryId。
+            alg: { type: string, enum: [xchacha20p1305-1] }
+            keyVersion: { type: integer, const: 1 }
+        device: { $ref: '#/components/schemas/DeviceInput' }
+    KeysMe:
+      type: object
+      required: [userId, mkEnvelopeRecovery, ukPub, ukPrivWrapped, recoveryKdf, devices]
+      properties:
+        userId: { $ref: '#/components/schemas/ResourceId' }
+        mkEnvelopeRecovery: { type: string, format: byte }
+        mkEnvelopePass: { type: string, format: byte }
+        ukPub: { type: string, format: byte }
+        ukPrivWrapped: { type: string, format: byte }
+        recoveryKdf:
+          type: object
+          required: [salt, params]
+          properties:
+            salt: { type: string, format: byte }
+            params:
+              type: object
+              additionalProperties: true
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { $ref: '#/components/schemas/ResourceId' }
+              name: { type: string }
+              platform: { type: string, enum: [ios, android] }
+              lastSeenAt: { $ref: '#/components/schemas/Timestamp' }
+              revokedAt: { $ref: '#/components/schemas/Timestamp' }
     Library:
       type: object
       description: 云图库元信息（§7.3 #41）。每用户唯一，不可创建第二个、不可转让。

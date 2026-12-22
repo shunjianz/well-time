@@ -16,7 +16,17 @@ INSERT INTO share_link_items (link_id, asset_id, variant, wrapped_fk, alg)
 VALUES ($1, $2, $3, $4, $5);
 
 -- name: ListShareLinkItems :many
+-- 快照条目（P1-8）：素材被彻底删除后行仍在，state='unavailable'，页面显示"该内容已不可用"。
 SELECT * FROM share_link_items WHERE link_id = $1 ORDER BY asset_id, variant;
+
+-- name: MarkShareLinkItemsUnavailableByAsset :execrows
+-- 素材彻底删除时调用（worker）：保留快照行、置不可用，保证"张数对得上"。
+UPDATE share_link_items
+SET state = 'unavailable', unavailable_at = now()
+WHERE asset_id = $1 AND state = 'active';
+
+-- name: CountShareLinkItemsByState :one
+SELECT count(*)::bigint AS count FROM share_link_items WHERE link_id = $1 AND state = $2;
 
 -- name: RevokeShareLink :execrows
 UPDATE share_links SET state = 'revoked', revoked_at = now()

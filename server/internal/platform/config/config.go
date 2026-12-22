@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // Env 是运行环境。
@@ -71,6 +72,17 @@ type Config struct {
 	JWTEd25519Seed Secret // access token（EdDSA）签名种子，32 字节
 	PhoneHMACKey   Secret // 手机号 HMAC 索引键 k_phone，32 字节
 	IPHashPepper   Secret // IP / 管理员标识哈希 pepper，32 字节
+	PhoneEncKey    Secret // phone_enc 字段的 AEAD 密钥（本地 KMS 实现），32 字节
+
+	WechatAppID     string // 微信开放平台 AppID；未配置则微信登录不可用
+	WechatAppSecret Secret
+
+	// DevSMSFixedCode 只在 WT_ENV=dev 时生效：本地联调无需真实短信通道。
+	// 生产环境该字段恒为空，且不会被任何代码路径读取。
+	DevSMSFixedCode string
+
+	AccessTokenTTL  time.Duration
+	RefreshTokenTTL time.Duration
 
 	S3 S3
 }
@@ -88,9 +100,12 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		Env:      env,
-		HTTPAddr: getenv("WT_HTTP_ADDR", ":8080"),
-		RedisURL: getenv("REDIS_URL", ""),
+		Env:             env,
+		HTTPAddr:        getenv("WT_HTTP_ADDR", ":8080"),
+		RedisURL:        getenv("REDIS_URL", ""),
+		WechatAppID:     getenv("WT_WECHAT_APP_ID", ""),
+		AccessTokenTTL:  getenvDuration("WT_ACCESS_TOKEN_TTL", 15*time.Minute),
+		RefreshTokenTTL: getenvDuration("WT_REFRESH_TOKEN_TTL", 30*24*time.Hour),
 		S3: S3{
 			Endpoint:        getenv("S3_ENDPOINT", ""),
 			Region:          getenv("S3_REGION", "us-east-1"),
@@ -98,6 +113,9 @@ func Load() (*Config, error) {
 			BucketAudit:     getenv("S3_BUCKET_AUDIT", "wt-audit"),
 			UseSSL:          getenv("S3_USE_SSL", "false") == "true",
 		},
+	}
+	if env == EnvDev {
+		cfg.DevSMSFixedCode = getenv("WT_DEV_SMS_FIXED_CODE", "")
 	}
 
 	secretKeys := []struct {
@@ -108,6 +126,8 @@ func Load() (*Config, error) {
 		{"WT_JWT_ED25519_SEED", &cfg.JWTEd25519Seed},
 		{"WT_PHONE_HMAC_KEY", &cfg.PhoneHMACKey},
 		{"WT_IP_HASH_PEPPER", &cfg.IPHashPepper},
+		{"WT_PHONE_ENC_KEY", &cfg.PhoneEncKey},
+		{"WT_WECHAT_APP_SECRET", &cfg.WechatAppSecret},
 		{"S3_ACCESS_KEY_ID", &cfg.S3.AccessKeyID},
 		{"S3_SECRET_ACCESS_KEY", &cfg.S3.SecretAccessKey},
 	}
@@ -129,7 +149,13 @@ func Load() (*Config, error) {
 		if cfg.S3.Endpoint == "" {
 			errs = append(errs, errors.New("生产环境必须配置 S3_ENDPOINT"))
 		}
+		if cfg.WechatAppID != "" && cfg.WechatAppSecret == "" {
+			errs = append(errs, errors.New("配置了 WT_WECHAT_APP_ID 却缺少 WT_WECHAT_APP_SECRET"))
+		}
 		for _, sk := range secretKeys[1:] {
+			if sk.name == "WT_WECHAT_APP_SECRET" {
+				continue // 微信登录是可选项，未配置时该登录方式不可用，不阻止启动
+			}
 			if _, err := sk.dst.Bytes(32, sk.name); err != nil {
 				errs = append(errs, err)
 			}
@@ -147,6 +173,19 @@ func getenv(key, fallback string) string {
 		return strings.TrimSpace(v)
 	}
 	return fallback
+}
+
+// getenvDuration 读取时长（如 15m、720h），解析失败时用默认值并由启动日志暴露。
+func getenvDuration(key string, fallback time.Duration) time.Duration {
+	raw := getenv(key, "")
+	if raw == "" {
+		return fallback
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return fallback
+	}
+	return d
 }
 
 // getenvSecret 读取密钥：优先 `<KEY>_FILE`（容器 secret 文件），其次直接赋值。

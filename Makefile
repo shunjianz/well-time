@@ -26,6 +26,7 @@ env: ## 从 deploy/.env.example 生成 deploy/.env，并填入随机密钥
 	JWT=$$(openssl rand -base64 32); \
 	PHONE=$$(openssl rand -base64 32); \
 	IPH=$$(openssl rand -base64 32); \
+	PHENC=$$(openssl rand -base64 32); \
 	sed -i.bak \
 		-e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$$PG_PW|" \
 		-e "s|^DATABASE_URL=.*|DATABASE_URL=postgres://wt:$$PG_PW@127.0.0.1:5432/well_time?sslmode=disable|" \
@@ -33,6 +34,7 @@ env: ## 从 deploy/.env.example 生成 deploy/.env，并填入随机密钥
 		-e "s|^WT_JWT_ED25519_SEED=.*|WT_JWT_ED25519_SEED=$$JWT|" \
 		-e "s|^WT_PHONE_HMAC_KEY=.*|WT_PHONE_HMAC_KEY=$$PHONE|" \
 		-e "s|^WT_IP_HASH_PEPPER=.*|WT_IP_HASH_PEPPER=$$IPH|" \
+		-e "s|^WT_PHONE_ENC_KEY=.*|WT_PHONE_ENC_KEY=$$PHENC|" \
 		$(ENV_FILE)
 	@rm -f $(ENV_FILE).bak
 	@echo "已生成 $(ENV_FILE)（含随机密钥，未纳入版本控制）"

@@ -216,12 +216,14 @@ type ShareLinkHits struct {
 }
 
 type ShareLinkItems struct {
-	LinkID    string
-	AssetID   string
-	Variant   string
-	WrappedFk []byte
-	Alg       string
-	CreatedAt pgtype.Timestamptz
+	LinkID        string
+	AssetID       string
+	Variant       string
+	WrappedFk     []byte
+	Alg           string
+	CreatedAt     pgtype.Timestamptz
+	State         string
+	UnavailableAt pgtype.Timestamptz
 }
 
 type ShareLinks struct {

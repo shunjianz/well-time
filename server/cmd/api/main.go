@@ -1,7 +1,7 @@
 // api 进程：对外 HTTP 接口。
 //
-// Phase 0 只提供骨架能力：统一响应外壳、统一错误码、健康检查与优雅退出。
-// 业务接口（登录、上传、素材、相册……）按 ARCHITECTURE 附录 E.2 的顺序逐步接入。
+// 已接入（Phase 0-3）：账号与密钥自举——短信/微信登录、register:complete、keys/me、设备吊销。
+// 其余接口按 ARCHITECTURE 附录 E.2 的顺序逐步接入。
 package main
 
 import (
@@ -18,10 +18,16 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/well-time/well-time/server/db/gen"
+	"github.com/well-time/well-time/server/internal/auth"
+	"github.com/well-time/well-time/server/internal/keys"
 	"github.com/well-time/well-time/server/internal/platform/config"
 	"github.com/well-time/well-time/server/internal/platform/httpkit"
+	"github.com/well-time/well-time/server/internal/platform/kms"
 	"github.com/well-time/well-time/server/internal/platform/log"
 	"github.com/well-time/well-time/server/internal/platform/pg"
+	"github.com/well-time/well-time/server/internal/platform/ratelimit"
+	"github.com/well-time/well-time/server/internal/platform/redisx"
 )
 
 func main() {
@@ -47,6 +53,81 @@ func run() error {
 		return err
 	}
 	defer pool.Close()
+	queries := dbgen.New(pool)
+
+	// 密钥注入：缺任何一把都直接失败，绝不带着空密钥启动。
+	seed, err := cfg.JWTEd25519Seed.Bytes(32, "WT_JWT_ED25519_SEED")
+	if err != nil {
+		return err
+	}
+	phoneKey, err := cfg.PhoneHMACKey.Bytes(32, "WT_PHONE_HMAC_KEY")
+	if err != nil {
+		return err
+	}
+	ipPepper, err := cfg.IPHashPepper.Bytes(32, "WT_IP_HASH_PEPPER")
+	if err != nil {
+		return err
+	}
+	phoneEncKey, err := cfg.PhoneEncKey.Bytes(32, "WT_PHONE_ENC_KEY")
+	if err != nil {
+		return err
+	}
+	phoneCipher, err := kms.NewLocal(phoneEncKey)
+	if err != nil {
+		return err
+	}
+
+	// 限流：有 Redis 用共享计数，没有则退化为单进程（本地/测试）。
+	var limiter ratelimit.Limiter = ratelimit.NewMemory()
+	redisClient, err := redisx.New(ctx, cfg.RedisURL)
+	if err != nil {
+		return err
+	}
+	if redisClient != nil {
+		defer func() { _ = redisClient.Close() }()
+		limiter = ratelimit.NewRedis(redisClient)
+		logger.Info("限流使用 Redis 共享计数")
+	} else {
+		logger.Warn("未配置 REDIS_URL，限流退化为单进程内存计数（仅适用于本地开发）")
+	}
+
+	// 短信通道：Phase 0 只有本地通道；生产环境必须接入合规供应商，否则不允许启动。
+	if cfg.IsProd() {
+		return errors.New("生产环境尚未接入短信通道（Phase 0 只提供本地日志通道），请先接入合规供应商")
+	}
+	var sender auth.SMSSender = auth.LogSender{Logger: logger}
+	if cfg.DevSMSFixedCode != "" {
+		logger.Warn("WT_DEV_SMS_FIXED_CODE 已生效：验证码固定，仅限本地联调")
+	}
+
+	tokens, err := auth.NewTokenIssuer(seed, cfg.AccessTokenTTL)
+	if err != nil {
+		return err
+	}
+	var wechat auth.WechatProvider
+	if w := auth.NewWechat(cfg.WechatAppID, cfg.WechatAppSecret.Reveal()); w != nil {
+		wechat = w
+	} else {
+		logger.Warn("未配置微信开放平台凭据，微信登录不可用")
+	}
+
+	authSvc, err := auth.NewService(auth.Deps{
+		Pool:            pool,
+		Queries:         queries,
+		Limiter:         limiter,
+		Tokens:          tokens,
+		Sender:          sender,
+		Wechat:          wechat,
+		PhoneCipher:     phoneCipher,
+		PhoneKey:        phoneKey,
+		IPPepper:        ipPepper,
+		RefreshTTL:      cfg.RefreshTokenTTL,
+		DevSMSFixedCode: cfg.DevSMSFixedCode,
+	})
+	if err != nil {
+		return err
+	}
+	keysSvc := keys.NewService(queries)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RealIP)
@@ -61,14 +142,13 @@ func run() error {
 			httpkit.WriteError(w, req, httpkit.NewError("INTERNAL", err))
 			return
 		}
-		httpkit.WriteData(w, http.StatusOK, map[string]any{
-			"status": "ok",
-			"env":    string(cfg.Env),
-		})
+		httpkit.WriteData(w, http.StatusOK, map[string]any{"status": "ok", "env": string(cfg.Env)})
 	})
 
-	// /v1 下的业务路由在 Phase 0-3 起接入；在此之前没有任何可匿名访问的业务接口。
-	r.Route("/v1", func(r chi.Router) {})
+	r.Route("/v1", func(r chi.Router) {
+		auth.NewHTTP(authSvc).Routes(r)
+		keys.NewHTTP(keysSvc, authSvc.RequireUser).Routes(r)
+	})
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
