@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>娓娓时光 0.1.0 · Android 安装包</title>
+<style>
+  :root{
+    --paper:#F6F3EE; --card:#FFFFFF; --ink:#1B1917; --ink2:#6B655C; --ink3:#9B948A;
+    --line:#EAE4DA; --sand:#F1EBE1; --sage:#4F6455;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{
+    background:var(--paper);color:var(--ink);min-height:100vh;
+    font-family:"Source Han Sans SC","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    display:flex;justify-content:center;padding:28px 20px 40px;
+  }
+  .wrap{width:100%;max-width:460px}
+  h1{font-size:25px;font-weight:600;letter-spacing:-.01em;line-height:1.35}
+  .sub{font-size:10.5px;color:var(--ink3);line-height:1.65;margin-top:4px}
+  .card{background:var(--card);border-radius:16px;padding:16px;margin-top:16px;box-shadow:0 1px 2px rgba(27,25,23,.05)}
+  .name{font-size:13.5px;font-weight:600;word-break:break-all;line-height:1.5}
+  .meta{margin-top:10px;display:grid;grid-template-columns:78px 1fr;gap:6px 10px;font-size:11.5px}
+  .k{color:var(--ink3)}
+  .v{color:var(--ink2);word-break:break-all;font-variant-numeric:tabular-nums}
+  .btn{
+    display:flex;align-items:center;justify-content:center;height:48px;margin-top:18px;
+    border-radius:14px;background:var(--ink);color:#fff;text-decoration:none;
+    font-size:14px;font-weight:600;letter-spacing:.02em
+  }
+  .note{margin-top:12px;padding:13px 14px;border-radius:13px;background:var(--sand);
+        font-size:11.5px;line-height:1.7;color:#6B6357}
+  .note b{font-weight:600;color:var(--sage)}
+  code{font-size:11px;background:rgba(27,25,23,.06);padding:1px 4px;border-radius:4px}
+  .foot{margin-top:14px;font-size:10px;color:var(--ink3);line-height:1.8}
+  .tag{display:inline-block;font-size:10px;font-weight:600;color:var(--sage);
+       background:rgba(79,100,85,.10);border-radius:999px;padding:2px 8px;margin-left:6px;vertical-align:2px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>娓娓时光<span class="tag">验收测试包</span></h1>
+  <div class="sub">记录生活 · 传递爱</div>
+
+  <div class="card">
+    <div class="name">weiweishiguang-0.1.0-release-universal.apk</div>
+    <div class="meta">
+      <div class="k">版本</div><div class="v">0.1.0（versionCode 1）</div>
+      <div class="k">包名</div><div class="v">com.welltime.weiweishiguang</div>
+      <div class="k">大小</div><div class="v">53,256,168 B（50.8 MiB）</div>
+      <div class="k">MD5</div><div class="v">9a5835bb182c87adc0f9dd76f7e28c50</div>
+      <div class="k">架构</div><div class="v">arm64-v8a / armeabi-v7a / x86_64（通用包）</div>
+      <div class="k">系统</div><div class="v">Android 7.0+（minSdk 24，targetSdk 36）</div>
+      <div class="k">签名</div><div class="v">debug 证书（CN=Android Debug，仅 v2）</div>
+    </div>
+    <a class="btn" href="weiweishiguang-0.1.0-release-universal.apk" download>下载 APK</a>
+  </div>
+
+  <div class="note">
+    这个包已带 <code>INTERNET</code> 权限，并允许明文 HTTP，可直接连局域网或本机调试地址
+    （<code>--dart-define=WT_API_BASE_URL=http://192.168.x.x:8080/v1/</code>）。<br>
+    debug 签名只用于验收，不要对外分发；换成正式签名后需要先卸载旧包。
+  </div>
+
+  <div class="foot">
+    安装：把 APK 传到手机点开安装，或用 <code>adb install -r</code>。<br>
+    本页只提供本机/局域网访问，服务根目录为 dist/android/。
+  </div>
+</div>
+</body>
+</html>
