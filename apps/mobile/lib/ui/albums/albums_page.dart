@@ -11,10 +11,18 @@ import 'album_detail_page.dart';
 /// 相册是"容器"，不是"所有权"：卡片上的数字是引用条目数，删册不影响照片与配额。
 /// 名字是密文，未解锁时显示「已加密的相册」，但仍然看得见张数与时间。
 class AlbumsPage extends StatefulWidget {
-  const AlbumsPage({super.key, required this.controller, this.media});
+  const AlbumsPage({
+    super.key,
+    required this.controller,
+    this.media,
+    this.embedded = false,
+  });
 
   final AlbumsController controller;
   final LibraryMediaService? media;
+
+  /// 作为底部 Tab 的一级页展示（标题用 v1.6 的 25px 大标题 + 一句说明，不带返回箭头）。
+  final bool embedded;
 
   @override
   State<AlbumsPage> createState() => _AlbumsPageState();
@@ -44,14 +52,45 @@ class _AlbumsPageState extends State<AlbumsPage>
     if (mounted) setState(() {});
   }
 
+  /// Tab 标题带数量（UI v1.6：「我创建的 · 3」），空列表时不显示 0。
+  String _tabLabel(String name, int count) =>
+      count > 0 ? '$name · $count' : name;
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: const Text(
-          '相册',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
-        ),
+        toolbarHeight: widget.embedded ? 76 : kToolbarHeight,
+        title: widget.embedded
+            ? const Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Text(
+                    '相册',
+                    style: TextStyle(
+                      fontSize: 25,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.25,
+                      height: 1.3,
+                    ),
+                  ),
+                  SizedBox(height: 2),
+                  Text(
+                    '把照片按故事收好，慢慢讲给在意的人。',
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w400,
+                      height: 1.5,
+                      color: WtColors.ink3,
+                    ),
+                  ),
+                ],
+              )
+            : const Text(
+                '相册',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+              ),
         bottom: TabBar(
           controller: _tabs,
           indicatorColor: WtColors.ink,
@@ -62,9 +101,9 @@ class _AlbumsPageState extends State<AlbumsPage>
             fontWeight: FontWeight.w600,
           ),
           unselectedLabelStyle: const TextStyle(fontSize: 13),
-          tabs: const <Widget>[
-            Tab(text: '我创建的'),
-            Tab(text: '我加入的'),
+          tabs: <Widget>[
+            Tab(text: _tabLabel('我创建的', _controller.created.length)),
+            Tab(text: _tabLabel('我加入的', _controller.joined.length)),
           ],
         ),
         actions: <Widget>[

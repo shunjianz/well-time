@@ -19,6 +19,8 @@ import 'platform/privacy_gate.dart';
 import 'ui/albums/albums_page.dart';
 import 'ui/gallery/gallery_page.dart';
 import 'ui/lock/app_lock_gate.dart';
+import 'ui/me/me_page.dart';
+import 'ui/shell/home_shell.dart';
 import 'ui/theme.dart';
 import 'ui/unlock/unlock_page.dart';
 
@@ -105,6 +107,9 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
   /// 解锁后才建立：缩略图缓存与原图下载都要用 `LK`。
   LibraryMediaService? _media;
 
+  /// 解锁后知道的账号标识（只用于「我的」页展示，不展示手机号）。
+  String? _userId;
+
   @override
   void initState() {
     super.initState();
@@ -141,6 +146,7 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
             await _appLock.bindUser(envelope.userId);
             if (!mounted) return;
             setState(() {
+              _userId = envelope.userId;
               _media = LibraryMediaService(
                 downloader: _downloader,
                 session: _session,
@@ -163,13 +169,28 @@ class _WeiWeiShiGuangAppState extends State<WeiWeiShiGuangApp> {
       theme: buildWtTheme(),
       home: AppLockGate(
         lock: _appLock,
-        builder: (_) => GalleryPage(
-          controller: _controller,
-          media: _media,
-          trashApi: _api,
-          onUnlock: _openUnlock,
-          albums: _albums,
-          onOpenAlbums: _openAlbums,
+        builder: (_) => HomeShell(
+          gallery: GalleryPage(
+            controller: _controller,
+            media: _media,
+            trashApi: _api,
+            onUnlock: _openUnlock,
+            albums: _albums,
+            onOpenAlbums: _openAlbums,
+          ),
+          albums: AlbumsPage(
+            controller: _albums,
+            media: _media,
+            embedded: true,
+          ),
+          me: MePage(
+            controller: _controller,
+            lock: _appLock,
+            trashApi: _api,
+            unlocked: _media != null,
+            userId: _userId,
+            onUnlock: _openUnlock,
+          ),
         ),
       ),
     );

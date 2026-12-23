@@ -6,7 +6,7 @@
 
 | 文件 | 大小 | 架构 |
 | --- | --- | --- |
-| `weiweishiguang-0.1.0-release-universal.apk` | 53,223,112 字节（50.8 MiB） | 通用包，含 arm64-v8a / armeabi-v7a / x86_64 |
+| `weiweishiguang-0.1.0-release-universal.apk` | 53,256,168 字节（50.8 MiB） | 通用包，含 arm64-v8a / armeabi-v7a / x86_64 |
 
 ## 基本信息
 
@@ -19,8 +19,8 @@
 ## 校验值
 
 ```
-MD5     ac032bd42d556a0b68ae4ad825aa1968
-SHA-256 b9fdf91526691eb440b0e1cfc1ad9083c2b9a1805a14b58ebfb062f11f21d5d5
+MD5     9a5835bb182c87adc0f9dd76f7e28c50
+SHA-256 08bc24ea8d6889397f0d0752424468a4926851667cb22453039b7be5dbdd9887
 ```
 
 ## 安装方式

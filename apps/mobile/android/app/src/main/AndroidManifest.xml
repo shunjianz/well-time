@@ -1,8 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 访问服务端与对象存储（release 包同样需要，故写在 main 而不是 debug） -->
+    <uses-permission android:name="android.permission.INTERNET"/>
     <application
-        android:label="weiweishiguang"
+        android:label="娓娓时光"
         android:name="${applicationName}"
-        android:icon="@mipmap/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:usesCleartextTraffic="true">
+        <!-- usesCleartextTraffic 仅为验收测试：局域网/本机 http 联调用，正式发布前必须改回 HTTPS。 -->
+        
         <activity
             android:name=".MainActivity"
             android:exported="true"

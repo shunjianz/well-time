@@ -105,7 +105,8 @@ class _GalleryPageState extends State<GalleryPage> {
             if (_selectionMode)
               _SelectionBar(
                 count: _selected.length,
-                allSelected: _selected.length == _controller.window.items.length,
+                allSelected:
+                    _selected.length == _controller.window.items.length,
                 onCancel: _exitSelection,
                 onToggleAll: _toggleSelectAll,
               )
@@ -136,8 +137,9 @@ class _GalleryPageState extends State<GalleryPage> {
                 count: _selected.length,
                 busy: _deleting,
                 onDelete: _confirmDelete,
-                onAddToAlbum:
-                    widget.albums == null ? null : _addSelectedToAlbum,
+                onAddToAlbum: widget.albums == null
+                    ? null
+                    : _addSelectedToAlbum,
               ),
           ],
         ),
@@ -602,8 +604,13 @@ class _DeleteBar extends StatelessWidget {
               style: OutlinedButton.styleFrom(
                 foregroundColor: WtColors.ink,
                 side: const BorderSide(color: WtColors.line),
-                shape: const RoundedRectangleBorder(borderRadius: WtRadius.chip),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                shape: const RoundedRectangleBorder(
+                  borderRadius: WtRadius.chip,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
               ),
               child: const Text('加入相册', style: TextStyle(fontSize: 12.5)),
             ),
@@ -663,8 +670,9 @@ class _TitleBar extends StatelessWidget {
             child: Text(
               '云图库',
               style: TextStyle(
-                fontSize: 24,
+                fontSize: 25,
                 fontWeight: FontWeight.w600,
+                letterSpacing: -0.25,
                 color: WtColors.ink,
               ),
             ),
@@ -672,7 +680,10 @@ class _TitleBar extends StatelessWidget {
           _RoundIconButton(icon: Icons.tune, onTap: onFilter),
           const SizedBox(width: 8),
           if (onAlbums != null) ...<Widget>[
-            _RoundIconButton(icon: Icons.photo_album_outlined, onTap: onAlbums!),
+            _RoundIconButton(
+              icon: Icons.photo_album_outlined,
+              onTap: onAlbums!,
+            ),
             const SizedBox(width: 8),
           ],
           if (onTrash != null) ...<Widget>[
